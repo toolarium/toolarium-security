@@ -100,7 +100,7 @@ public class RestrictedSSLServerSocketFactory extends SSLServerSocketFactory {
             SSLServerSocket sslServerSocket = (SSLServerSocket) serverSocket;
             try {
                 sslServerSocket.setEnabledCipherSuites(cipherSuites.clone());
-                String[] protocols = RestrictionSupport.selectProtocols(sslServerSocket.getSupportedProtocols());
+                String[] protocols = RestrictionSupport.selectProtocols(sslServerSocket.getEnabledProtocols(), sslServerSocket.getSupportedProtocols());
                 if (protocols.length > 0) {
                     sslServerSocket.setEnabledProtocols(protocols);
                 }

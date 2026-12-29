@@ -9,7 +9,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.util.ArrayDeque;
 import java.util.Base64;
+import java.util.Deque;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,6 +30,7 @@ public final class JsonSignatureUtil {
     private static final String COME = ",";
     private static final String NL = "\n";
     private static final String SPACE = " ";
+    private static final String VALID_CHARACTERS = " \t\r\n:,+-.0123456789Etruefalsn"; // outside of texts, without brackets
 
     // Derived from the same constants used in sign(), guaranteed to match the produced format
     private static final String REQUEST_PREFIX = OPEN_BRACE + NL + SPACE + QUOTATION_MARKS + "request" + QUOTATION_MARKS + COLON + SPACE;
@@ -68,7 +71,7 @@ public final class JsonSignatureUtil {
      * Sign a json 
      *
      * @param provider the provider
-     * @param signatureAlgorithm the signature algorithm like: SHA1withRSA, SHA1withDSA, RSA...
+     * @param signatureAlgorithm the signature algorithm like: SHA256withRSA, SHA256withECDSA...
      * @param privateKey the private key
      * @param inputJson the input json
      * @return the signed json
@@ -77,6 +80,7 @@ public final class JsonSignatureUtil {
      */
     public String sign(String provider, String signatureAlgorithm, PrivateKey privateKey, String inputJson) throws GeneralSecurityException {
         final String json = validateJsonInput(inputJson);
+        validateSingleObject(json);
         if (LOG.isDebugEnabled()) {
             LOG.debug("JSON request to sign [{}]", json);
         }
@@ -86,7 +90,7 @@ public final class JsonSignatureUtil {
 
         // create signature
         final byte[] rawSignature = SignatureUtil.getInstance().sign(provider, signatureAlgorithm, privateKey, rawContent);
-        final String signature = new String(Base64.getEncoder().encode(rawSignature));
+        final String signature = Base64.getEncoder().encodeToString(rawSignature);
         
         if (LOG.isDebugEnabled()) {
             LOG.debug("Signature generated ({} chars)", signature.length());
@@ -108,10 +112,11 @@ public final class JsonSignatureUtil {
 
 
     /**
-     * Verify signed json content
+     * Verify signed json content. The content must be exactly the result of {@link #sign(String, String, PrivateKey, String)}:
+     * a JSON which was formatted again (other spaces or line breaks) is not accepted.
      *
      * @param provider the provider
-     * @param signatureAlgorithm the signature algorithm like: SHA1withRSA, SHA1withDSA, RSA...
+     * @param signatureAlgorithm the signature algorithm like: SHA256withRSA, SHA256withECDSA...
      * @param publicKey the public key
      * @param requestToVerify the request to verify
      * @return true if the signature match with the signed request
@@ -151,7 +156,7 @@ public final class JsonSignatureUtil {
         }
 
         final byte[] rawContent = requestContent.getBytes(StandardCharsets.UTF_8);
-        final byte[] signatureToVerify = Base64.getDecoder().decode(signature.getBytes());
+        final byte[] signatureToVerify = Base64.getDecoder().decode(signature);
         return SignatureUtil.getInstance().verify(provider, signatureAlgorithm, publicKey, rawContent, signatureToVerify);
     }
 
@@ -173,6 +178,49 @@ public final class JsonSignatureUtil {
             throw new IllegalArgumentException("Invalid JSON!");
         }
         return json;
+    }
+
+
+    /**
+     * Validate that the content is a single JSON object: content after its end would become part of the signed document,
+     * e.g. as a second request field.
+     *
+     * @param json the json
+     * @throws IllegalArgumentException if it is not a single JSON object
+     */
+    private void validateSingleObject(String json) {
+        Deque<Character> open = new ArrayDeque<>();
+        boolean isText = false;
+        boolean isEscaped = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (isEscaped) {
+                isEscaped = false;
+            } else if (isText) {
+                if (c == '\\') {
+                    isEscaped = true;
+                } else if (c == '"') {
+                    isText = false;
+                }
+            } else if (c == '"') {
+                isText = true;
+            } else if (c == '{') {
+                open.push('}');
+            } else if (c == '[') {
+                open.push(']');
+            } else if (c == '}' || c == ']') {
+                if (open.isEmpty() || open.pop() != c || open.isEmpty() && i < json.length() - 1) {
+                    throw new IllegalArgumentException("Invalid JSON: it is not a single object!");
+                }
+            } else if (VALID_CHARACTERS.indexOf(c) < 0) {
+                // e.g. a comment, it could hide a bracket
+                throw new IllegalArgumentException("Invalid JSON: unexpected character at position " + i + "!");
+            }
+        }
+
+        if (isText || !open.isEmpty()) {
+            throw new IllegalArgumentException("Invalid JSON: it is not complete!");
+        }
     }
    
 }

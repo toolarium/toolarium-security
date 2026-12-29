@@ -124,6 +124,21 @@ final class CryptionStreamSupport {
 
 
     /**
+     * Normalize the name of a provider: a blank name means the default provider.
+     *
+     * @param provider the provider
+     * @return the trimmed provider or null for the default provider
+     */
+    static String normalizeProvider(String provider) {
+        if (provider == null || provider.trim().isEmpty()) {
+            return null;
+        }
+
+        return provider.trim();
+    }
+
+
+    /**
      * Create the cipher of a stream. It is created once per stream and initialised for every chunk with
      * {@link #initChunkCipher(Cipher, int, CryptionContext, long, boolean)}.
      *

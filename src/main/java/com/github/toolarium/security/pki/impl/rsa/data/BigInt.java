@@ -6,6 +6,7 @@
 package com.github.toolarium.security.pki.impl.rsa.data;
 
 import java.math.BigInteger;
+import java.util.Arrays;
 
 
 /**
@@ -25,12 +26,12 @@ public class BigInt {
 
     
     /**
-     * Constructs a "Big" integer from a set of (big-endian) bytes. Leading zeroes should be stripped off.
+     * Constructs a "Big" integer from a set of (big-endian) bytes. Leading zeroes are stripped off, zero has no bytes.
      *
      * @param data a sequence of bytes, most significant bytes/digits first.  CONSUMED.
      */
     public BigInt(byte[] data) {
-        places = data.clone();
+        places = stripLeadingZeros(data);
     }
 
     
@@ -62,10 +63,17 @@ public class BigInt {
     /**
      * Constructs a "Big" integer from a normal Java integer.
      * 
-     * @param i the java primitive integer
+     * @param i the java primitive integer, which must be positive (or zero)
+     * @throws IllegalArgumentException if the value is negative
      */
     public BigInt(int i) {
-        if (i < (1 << 8)) {
+        if (i < 0) {
+            throw new IllegalArgumentException("negative integer");
+        }
+
+        if (i == 0) {
+            places = new byte[0];
+        } else if (i < (1 << 8)) {
             places = new byte[1];
             places[0] = (byte) i;
         } else if (i < (1 << 16)) {
@@ -91,10 +99,10 @@ public class BigInt {
      * Converts the "big" integer to a java primitive integer.
      * 
      * @return the integer value
-     * @throws NumberFormatException In case of invalid argument
+     * @throws NumberFormatException if the value is larger than {@link Integer#MAX_VALUE}
      */
     public int toInt() {
-        if (places.length > 4) {
+        if (places.length > 4 || (places.length == 4 && places[0] < 0)) {
             throw new NumberFormatException("BigInt.toLong, too big");
         }
         
@@ -163,6 +171,10 @@ public class BigInt {
             return true;
         }
 
+        if (other == null) {
+            return false;
+        }
+
         byte[] otherPlaces = other.toByteArray();
 
         if (places.length != otherPlaces.length) {
@@ -190,6 +202,21 @@ public class BigInt {
     }
 
     
+    /**
+     * Copy the bytes without the leading zeros
+     *
+     * @param data the bytes
+     * @return the copy, empty for zero
+     */
+    private static byte[] stripLeadingZeros(byte[] data) {
+        int start = 0;
+        while (start < data.length && data[start] == 0) {
+            start++;
+        }
+        return Arrays.copyOfRange(data, start, data.length);
+    }
+
+
     /**
      * Create hex representation
      * 

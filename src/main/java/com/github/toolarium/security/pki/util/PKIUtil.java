@@ -9,6 +9,7 @@ package com.github.toolarium.security.pki.util;
 import com.github.toolarium.common.ByteArray;
 import com.github.toolarium.common.util.RandomGenerator;
 import java.security.GeneralSecurityException;
+import java.security.InvalidParameterException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
@@ -60,8 +61,8 @@ public final class PKIUtil {
     /**
      * Generates a KeyPair containing a Private- and PublicKey
      * 
-     * @param algorithm the algorithm like: SHA1withRSA, SHA1withDSA, RSA...
-     * @param k the size of the key
+     * @param algorithm the algorithm of the key: RSA, DSA or EC
+     * @param k the size of the key; 0 or less for the default (EC: 256, others: 2048)
      * @return the created KeyPair
      * @throws GeneralSecurityException in case of error
      */
@@ -74,8 +75,8 @@ public final class PKIUtil {
      * Generates a KeyPair containing a Private- and PublicKey
      * 
      * @param provider the provider
-     * @param algorithm the algorithm like: SHA1withRSA, SHA1withDSA, RSA...
-     * @param k the size of the key
+     * @param algorithm the algorithm of the key: RSA, DSA or EC
+     * @param k the size of the key; 0 or less for the default (EC: 256, others: 2048)
      * @return the created KeyPair
      * @throws GeneralSecurityException in case of error
      */
@@ -93,7 +94,7 @@ public final class PKIUtil {
         // The key generation object
         KeyPairGenerator keyPairGenerator = null;
         if (provider != null && provider.trim().length() > 0) {
-            keyPairGenerator = KeyPairGenerator.getInstance(algorithm, provider);
+            keyPairGenerator = KeyPairGenerator.getInstance(algorithm, provider.trim());
         } else {
             keyPairGenerator = KeyPairGenerator.getInstance(algorithm);
         }
@@ -102,20 +103,46 @@ public final class PKIUtil {
         int keySize = k;
         if (keySize <= 0) {
             keySize = 2048;
+            if ("EC".equalsIgnoreCase(algorithm)) {
+                keySize = 256;
+            }
         }
         
+        int minKeySize = 2048;
+        if (algorithm != null && algorithm.toUpperCase(java.util.Locale.ENGLISH).startsWith("EC")) {
+            minKeySize = 224;
+        }
+        if (keySize < minKeySize && isKeySizeInBits(algorithm)) {
+            LOG.warn("The {} key with {} bits is weak, use at least {} bits.", algorithm, keySize, minKeySize);
+        }
+
         // Initialise the key generator to generate keys.
         if (LOG.isDebugEnabled()) {
             LOG.debug("Initializing the key generator ({} bits).", keySize);
         }
             
-        keyPairGenerator.initialize(keySize, RandomGenerator.getInstance().getSecureRandom());
+        try {
+            keyPairGenerator.initialize(keySize, RandomGenerator.getInstance().getSecureRandom());
+        } catch (InvalidParameterException e) {
+            throw new GeneralSecurityException("Invalid key size " + keySize + " for " + algorithm + ": " + e.getMessage(), e);
+        }
         final KeyPair pair = keyPairGenerator.genKeyPair();
         return pair;
     }
     
 
     
+    /**
+     * Check if the strength of a key depends on its size: other algorithms, e.g. Ed25519, have a fixed size.
+     *
+     * @param algorithm the algorithm
+     * @return true for RSA, DSA and EC
+     */
+    private boolean isKeySizeInBits(String algorithm) {
+        return "RSA".equalsIgnoreCase(algorithm) || "DSA".equalsIgnoreCase(algorithm) || "EC".equalsIgnoreCase(algorithm) || "ECDSA".equalsIgnoreCase(algorithm);
+    }
+
+
     /**
      * Process a given certificate
      * 
@@ -162,9 +189,11 @@ public final class PKIUtil {
                     }
                 }
             }
-    
-            consumer.accept(message.toString());
+        } else {
+            message.append("There is no X.509 certificate!");
         }
+
+        consumer.accept(message.toString());
     }
 
 
@@ -218,12 +247,17 @@ public final class PKIUtil {
      * Formats a raw base64 encoded data to a well formed data.
      *
      * @param rawCertificate the raw certificate to format
-     * @param rowWith the with of the format
+     * @param rowWith the width of a row, at least 1
      * @param startTag the start tag
      * @param endTag the end tag
-     * @return the well formed certificate
+     * @return the well formed certificate, null for null
+     * @throws IllegalArgumentException if the width is less than 1
      */
     public String formatBuffer(String rawCertificate, int rowWith, String startTag, String endTag) {
+        if (rawCertificate == null) {
+            return null;
+        }
+
         return formatBuffer(new ByteArray(rawCertificate.getBytes()), rowWith, startTag, endTag).toString();
     }
     
@@ -232,16 +266,21 @@ public final class PKIUtil {
      * Formats a raw base64 encoded data to a well formed data.
      *
      * @param rawCertificate the raw certificate to format
-     * @param rowWith the with of the format
+     * @param rowWith the width of a row, at least 1
      * @param startTag the start tag
      * @param endTag the end tag
-     * @return the well formed certificate
+     * @return the well formed certificate, null for null
+     * @throws IllegalArgumentException if the width is less than 1
      */
     public ByteArray formatBuffer(ByteArray rawCertificate, int rowWith, String startTag, String endTag) {
         if (rawCertificate == null) {
             return rawCertificate;
         }
         
+        if (rowWith < 1) {
+            throw new IllegalArgumentException("Invalid row width: " + rowWith);
+        }
+
         if (rawCertificate.toString().startsWith(startTag)) {
             return rawCertificate;
         }
@@ -250,17 +289,12 @@ public final class PKIUtil {
         formatedData.append(startTag);
 
         int pos = 0;
-        boolean allreadyAdded = false;
-
         for (int i = 0; i < rawCertificate.length(); i++) {
-            if (!allreadyAdded && (pos % rowWith) == 0) {
-                formatedData.append((byte) '\n');
-                allreadyAdded = true;
-            }
-
             byte b = rawCertificate.get(i);
             if ((b != '\n') && (b != '\r')) {
-                allreadyAdded = false;
+                if ((pos % rowWith) == 0) {
+                    formatedData.append((byte) '\n');
+                }
                 formatedData.append(b);
                 pos++;
             }
@@ -284,6 +318,10 @@ public final class PKIUtil {
      * @throws IllegalArgumentException if the data contains a non ASCII character
      */
     public String normalizeBuffer(String rawCertificate, String startTag, String endTag) {
+        if (rawCertificate == null) {
+            return null;
+        }
+
         return normalizeBuffer(new ByteArray(rawCertificate), startTag, endTag).toString();
     }
     

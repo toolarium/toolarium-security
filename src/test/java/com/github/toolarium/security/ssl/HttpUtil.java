@@ -161,7 +161,7 @@ public final class HttpUtil {
         .append("Last-Modified: ").append(dateStr).append(NL)
         .append("Content-Length: ").append(contentLength).append(NL)
         .append("Content-Type: ").append(contentType).append("; charset=").append(encoding.displayName()).append(NL)
-        .append("Connection: Closed").append(NL).append(NL);
+        .append("Connection: close").append(NL).append(NL);
         writer.write(content.toString());
 
         if (bodyContent != null) {

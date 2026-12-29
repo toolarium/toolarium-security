@@ -13,7 +13,7 @@ import java.util.Objects;
 
 
 /**
- * Implements the {@link IKeyStoreConfiguration}.
+ * Implements the {@link IKeyStoreConfiguration}. It is not thread-safe: do not change it while other threads use it.
  *  
  * @author patrick
  */
@@ -158,7 +158,7 @@ public class KeyStoreConfiguration implements IKeyStoreConfiguration {
     /**
      * Set the key store password
      *
-     * @param password the key store password
+     * @param password the key store password; the array is zeroed, pass a copy if it is needed again
      * @return the key store configuration
      */
     public KeyStoreConfiguration setKeyStorePassword(char[] password) {

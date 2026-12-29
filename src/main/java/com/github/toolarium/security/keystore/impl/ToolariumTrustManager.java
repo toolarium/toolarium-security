@@ -9,6 +9,7 @@ import com.github.toolarium.common.stacktrace.StackTrace;
 import com.github.toolarium.security.certificate.CertificateUtilFactory;
 import com.github.toolarium.security.certificate.impl.CertificateVerifier;
 import com.github.toolarium.security.pki.util.PKIUtil;
+import java.net.IDN;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.net.UnknownHostException;
@@ -21,8 +22,11 @@ import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateNotYetValidException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -35,6 +39,7 @@ import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedTrustManager;
+import org.bouncycastle.asn1.x500.AttributeTypeAndValue;
 import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.BCStyle;
@@ -50,21 +55,24 @@ import org.slf4j.LoggerFactory;
  */
 public class ToolariumTrustManager extends X509ExtendedTrustManager {
     private static final Logger LOG = LoggerFactory.getLogger(ToolariumTrustManager.class);
-    private static final int CERT_NOT_CHECKED = 0;
-    private static final int CERT_CHECKFAILED = 1;
-    private static final int CERT_INVALIDSIGNATURE = 2;
-    private static final int CERT_CERTEXPIRED = 3;
-    private static final int CERT_CAEXPIRED = 4;
-    private static final int CERT_UNKNOWNCA = 5;
-    private static final int CERT_INVALIDCOMMONNAME = 6;
-    private static final int CERT_OK = 7;
+    // well-known public suffixes with two labels: below them everybody can register a domain
+    private static final Set<String> PUBLIC_SUFFIXES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "ac.uk", "co.uk", "gov.uk", "ltd.uk", "me.uk", "net.uk", "org.uk", "plc.uk", "ac.at", "co.at", "gv.at", "or.at",
+            "com.au", "edu.au", "gov.au", "net.au", "org.au", "ac.nz", "co.nz", "govt.nz", "net.nz", "org.nz",
+            "ac.jp", "co.jp", "go.jp", "ne.jp", "or.jp", "ac.kr", "co.kr", "go.kr", "or.kr", "ac.in", "co.in", "gov.in", "net.in", "org.in",
+            "ac.za", "co.za", "gov.za", "org.za", "ac.il", "co.il", "org.il", "ac.th", "co.th", "go.th", "or.th", "co.id", "or.id", "go.id",
+            "com.br", "gov.br", "net.br", "org.br", "com.cn", "gov.cn", "net.cn", "org.cn", "com.hk", "org.hk", "com.tw", "org.tw",
+            "com.sg", "edu.sg", "gov.sg", "org.sg", "com.my", "gov.my", "org.my", "com.vn", "edu.vn", "gov.vn", "net.vn", "org.vn",
+            "com.ph", "org.ph", "com.mx", "gob.mx", "org.mx", "com.ar", "gob.ar", "org.ar", "com.co", "gov.co", "org.co",
+            "com.pe", "gob.pe", "com.tr", "gov.tr", "org.tr", "com.ua", "gov.ua", "org.ua", "com.pl", "gov.pl", "net.pl", "org.pl",
+            "com.pt", "gov.pt", "org.pt", "com.es", "org.es", "gob.es", "com.gr", "gov.gr", "org.gr", "com.eg", "com.sa", "com.pk", "com.ng")));
     private static final Integer SAN_TYPE_DNS = Integer.valueOf(2);
     private static final Integer SAN_TYPE_IP = Integer.valueOf(7);
     private static final Pattern IPV4_PATTERN = Pattern.compile("(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
     private static final Pattern IPV6_PATTERN = Pattern.compile("[0-9a-fA-F:.]+(%[0-9a-zA-Z._-]+)?");
 
     private final Set<X509Certificate> trustedCerts;
-    private final ThreadLocal<Integer> certCheckResult;
+    private final ThreadLocal<ToolariumTrustManagerCheckResult> certCheckResult;
     private final CertificateVerifier certificateVerifier;
     private final AtomicBoolean missingHostnameWarningLogged;
     private volatile boolean verifyCertificate;
@@ -73,8 +81,8 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
 
 
     /**
-     * Constructor for ToolariumTrustManager. No host name is set, so host name verification
-     * is skipped unless {@link #setHostname(String)} is called or {@link #getHostname()} is overridden.
+     * Constructor for ToolariumTrustManager. No host name is set: the host name or IP address of the connection is verified. If
+     * there is no connection (check without socket or engine), the verification is skipped, see {@link #setHostname(String)}.
      */
     public ToolariumTrustManager() {
         this(null);
@@ -89,7 +97,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
     public ToolariumTrustManager(String hostname) {
         // every certificate is stored on its own (X509Certificate equals compares the encoded certificate)
         trustedCerts = ConcurrentHashMap.newKeySet();
-        certCheckResult = ThreadLocal.withInitial(() -> CERT_NOT_CHECKED);
+        certCheckResult = ThreadLocal.withInitial(() -> ToolariumTrustManagerCheckResult.NOT_CHECKED);
         // own instance, so that changing the revocation setting does not affect other users of the shared verifier
         certificateVerifier = new CertificateVerifier();
         certificateVerifier.setTrustedCertificates(new ArrayList<X509Certificate>());
@@ -101,8 +109,9 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
 
 
     /**
-     * Adds a trusted certificate
-     * 
+     * Adds a trusted certificate. A chain is only accepted if its self-signed root certificate and the server
+     * certificate are trusted; a trusted intermediate certificate does not replace the root certificate.
+     *
      * @param cert the certificate to trust
      */
     public void addTrustedCertificate(X509Certificate cert) {
@@ -134,6 +143,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
     @Override
     public void checkClientTrusted(X509Certificate[] chain, String protocol) throws CertificateException {
         if (chain == null || chain.length == 0) {
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
             throw new CertificateException("Client certificate chain is empty!");
         }
 
@@ -167,7 +177,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      */
     @Override
     public void checkServerTrusted(X509Certificate[] chain, String protocol) throws CertificateException {
-        checkServerTrusted(chain, protocol, getHostname());
+        checkServerTrusted(chain, protocol, getHostname(), null);
     }
 
 
@@ -177,8 +187,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
     @Override
     public void checkServerTrusted(X509Certificate[] chain, String protocol, Socket socket) throws CertificateException {
         // a configured host name wins, otherwise the peer host of this connection is verified
-        checkServerTrusted(chain, protocol, selectHostname(getPeerHost(socket)));
-        checkAlgorithmConstraints(chain, getAlgorithmConstraints(socket));
+        checkServerTrusted(chain, protocol, selectHostname(getPeerHost(socket)), getAlgorithmConstraints(socket));
     }
 
 
@@ -188,8 +197,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
     @Override
     public void checkServerTrusted(X509Certificate[] chain, String protocol, SSLEngine engine) throws CertificateException {
         // a configured host name wins, otherwise the peer host of this connection is verified
-        checkServerTrusted(chain, protocol, selectHostname(getPeerHost(engine)));
-        checkAlgorithmConstraints(chain, getAlgorithmConstraints(engine));
+        checkServerTrusted(chain, protocol, selectHostname(getPeerHost(engine)), getAlgorithmConstraints(engine));
     }
 
 
@@ -199,10 +207,12 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      * @param chain the certificate chain
      * @param protocol the protocol
      * @param server the expected server host name of this check, or {@code null} to skip the host name verification
+     * @param constraints the algorithm constraints of the connection or null
      * @throws CertificateException in case of error
      */
-    private void checkServerTrusted(X509Certificate[] chain, String protocol, String server) throws CertificateException {
+    private void checkServerTrusted(X509Certificate[] chain, String protocol, String server, AlgorithmConstraints constraints) throws CertificateException {
         if (chain == null || chain.length == 0) {
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
             throw new CertificateException("Server certificate chain is empty!");
         }
 
@@ -212,18 +222,31 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
             }
         }
 
-        if (verifyCertificate) {
+        certCheckResult.set(ToolariumTrustManagerCheckResult.NOT_CHECKED);
+        // read only once: a change during the check must not add a certificate which was not verified
+        final boolean isVerificationEnabled = verifyCertificate;
+        if (isVerificationEnabled) {
             verifyCertificateChain(chain, protocol, server, true);
+        }
 
-            // Only add certificates after successful verification so that a cert that fails
-            // verification is not left in the trust store for subsequent connection attempts.
-            // Without verification nothing is added, otherwise the certificates would still be
-            // trusted after the verification is enabled again.
-            for (int i = 0; i < chain.length; i++) {
-                if (trustServerCertificate(chain[i])) {
-                    addTrustedCertificate(chain[i]);
-                }
+        // also checked without verification
+        checkAlgorithmConstraints(chain, constraints);
+
+        if (isVerificationEnabled) {
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED); // also if the method below throws an exception
+            if (!trustServerCertificate(chain[0])) {
+                String message = "The server certificate '" + chain[0].getSubjectX500Principal() + "' is not trusted!";
+                logRejection(message);
+                throw new CertificateException(message);
             }
+
+            // Only add the certificate after successful verification so that a cert that fails
+            // verification is not left in the trust store for subsequent connection attempts.
+            // Without verification nothing is added, otherwise the certificate would still be
+            // trusted after the verification is enabled again.
+            // An intermediate certificate which is only accepted because of its trusted root is not added either.
+            addTrustedCertificate(chain[0]);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.OK);
         }
     }
 
@@ -282,6 +305,10 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
 
     
     /**
+     * The list is always empty, also if CA certificates are trusted: a server which requests a client certificate sends no
+     * list of accepted CAs, so the client itself selects its certificate. The certificate is checked in any case.
+     *
+     * @return an empty array
      * @see javax.net.ssl.X509TrustManager#getAcceptedIssuers()
      */
     @Override
@@ -294,11 +321,22 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      * Gets the check result. The result is stored per thread: it is the result of the last check which ran in the
      * calling thread. With an {@link SSLEngine} the check may run in another thread (e.g. a delegated task).
      *
-     * @return the check result of the last check of the calling thread
+     * @return the check result of the last check of the calling thread as code, see {@link ToolariumTrustManagerCheckResult#getCode()}
      */
     public int getCheckResult() {
-        return certCheckResult.get();
+        return certCheckResult.get().getCode();
     }        
+
+
+    /**
+     * Gets the check result. The result is stored per thread: it is the result of the last check which ran in the
+     * calling thread. With an {@link SSLEngine} the check may run in another thread (e.g. a delegated task).
+     *
+     * @return the check result of the last check of the calling thread
+     */
+    public ToolariumTrustManagerCheckResult getCertificateCheckResult() {
+        return certCheckResult.get();
+    }
     
     
     /**
@@ -306,7 +344,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      * 
      * @param chain a certificate chain
      * @param protocol the protocol
-     * @throws CertificateException in case of error
+     * @throws CertificateException in case of error or if the certificate chain is null or empty
      */
     public void verifyCertificateChain(X509Certificate[] chain, String protocol) throws CertificateException {
         verifyCertificateChain(chain, protocol, getHostname(), true);
@@ -324,10 +362,9 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      * @throws CertificateException in case of error
      */
     private void verifyCertificateChain(X509Certificate[] chain, String protocol, String server, boolean isServerCheck) throws CertificateException {
-        certCheckResult.set(CERT_NOT_CHECKED);
-        int len = chain.length;
-        if (len == 0) {
-            return;
+        certCheckResult.set(ToolariumTrustManagerCheckResult.NOT_CHECKED);
+        if (chain == null || chain.length == 0) {
+            throw new CertificateException("Certificate chain is empty!");
         }
 
         checkCertificateChain(chain);
@@ -345,7 +382,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         // Retrieve the Common Name 'CN' for which the Server Certificate has been issued.
         String commonName = subjectcert.getSubjectX500Principal().getName();
         if (commonName == null) {
-            certCheckResult.set(CERT_CHECKFAILED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
             logRejection("Fatal Error on Server Certificate Verification: ");
             throw new CertificateException("Fatal Error on Server Certificate Verification!");
         }
@@ -361,14 +398,14 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
                 matches = matchesHostname(subjectcert, server.trim());
             } catch (RuntimeException e) {
                 logRejection("Invalid common name (" + commonName + "): ");
-                certCheckResult.set(CERT_INVALIDCOMMONNAME);
+                certCheckResult.set(ToolariumTrustManagerCheckResult.INVALID_COMMON_NAME);
                 throw new CertificateException("Invalid common name: " + commonName + ": " + e.getMessage(), e);
             }
 
             // The subject alternative names (or as fallback the common name) have to match the server we want to contact
             if (!matches) {
                 logRejection("Certificate [" + commonName + "] does not match the server name [" + server + "] on Server Certificate Verification: ");
-                certCheckResult.set(CERT_INVALIDCOMMONNAME);
+                certCheckResult.set(ToolariumTrustManagerCheckResult.INVALID_COMMON_NAME);
                 throw new CertificateException("Certificate does not match the server name on Server Certificate Verification");
             }
         } else if (missingHostnameWarningLogged.compareAndSet(false, true)) {
@@ -378,12 +415,17 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         checkCertificate(subjectcert);
 
         if (chain.length > 1) {
-            // get the CA which signed the Server Certificate
-            for (int i = 1; i < chain.length; i++) {
-                X509Certificate c = chain[i];
+            // an intermediate certificate sent by the server need not be trusted itself: the chain was verified above, so
+            // it is accepted if the chain ends with a trusted root certificate
+            X509Certificate[] completeChain = completeChain(chain);
+            boolean isRootTrusted = trustedCerts.contains(completeChain[completeChain.length - 1]);
 
-                if (!trustedCerts.contains(c)) {
-                    certCheckResult.set(CERT_UNKNOWNCA);
+            // get the CA which signed the Server Certificate; received certificates which are not needed are not checked
+            for (int i = 1; i < completeChain.length; i++) {
+                X509Certificate c = completeChain[i];
+
+                if (!isRootTrusted && !trustedCerts.contains(c)) {
+                    certCheckResult.set(ToolariumTrustManagerCheckResult.UNKNOWN_CA);
                     logRejection("Unknown CA, Server Certificate Verification: ");
                     throw new CertificateException("Unknown CA, Server Certificate Verification!");
                 }
@@ -393,7 +435,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
             }
         }
 
-        certCheckResult.set(CERT_OK);
+        certCheckResult.set(ToolariumTrustManagerCheckResult.OK);
         if (LOG.isDebugEnabled()) {
             LOG.debug("Checked successful client {} certificate(s).", protocol);
         }
@@ -409,7 +451,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
     protected void checkCertificate(X509Certificate cert) throws CertificateException {
         String dn = cert.getIssuerX500Principal().getName();
         if (!trustedCerts.contains(cert)) {
-            certCheckResult.set(CERT_UNKNOWNCA);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.UNKNOWN_CA);
             logRejection("Unknown CA, Server Certificate Verification: ");
                 
             if (LOG.isDebugEnabled()) {
@@ -423,15 +465,15 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
             // verify that the subject certificate is valid
             cert.checkValidity();
         } catch (CertificateExpiredException ex) {
-            certCheckResult.set(CERT_CERTEXPIRED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CERTIFICATE_EXPIRED);
             logRejection("Certificate Expired on Server Certificate Verification: ");
-            throw new CertificateException("Certificate Expired on Server Certificate Verification!");
+            throw new CertificateException("Certificate Expired on Server Certificate Verification!", ex);
         } catch (CertificateNotYetValidException ex) {
-            certCheckResult.set(CERT_CERTEXPIRED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CERTIFICATE_EXPIRED);
             logRejection("Certificate Expired on Server Certificate Verification: ");
-            throw new CertificateException("Certificate Expired on Server Certificate Verification!");
+            throw new CertificateException("Certificate Expired on Server Certificate Verification!", ex);
         } catch (Exception ex) {
-            certCheckResult.set(CERT_CHECKFAILED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
             logRejection("Fatal Error on Server Certificate Verification: ");
             throw new CertificateException("Fatal Error on Server Certificate Verification!", ex);
         }
@@ -448,7 +490,7 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         X509Certificate issuer = findTrustedIssuer(cacert);
         if (issuer == null) {
             if (issuerRequired) {
-                certCheckResult.set(CERT_UNKNOWNCA);
+                certCheckResult.set(ToolariumTrustManagerCheckResult.UNKNOWN_CA);
                 logRejection("Unknown CA, Server Certificate Verification: ");
                 throw new CertificateException("Unknown CA, Server Certificate Verification!");
             }
@@ -468,36 +510,44 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      * @param message the message
      */
     private void logRejection(String message) {
-        String text = message.trim();
+        // the names of a certificate are defined by the other side: a line break must not create own log lines
+        String text = message.replaceAll("[\\r\\n]+", " ").trim();
         if (text.endsWith(":")) {
             text = text.substring(0, text.length() - 1);
         }
 
         LOG.warn(text);
         if (LOG.isDebugEnabled()) {
-            StackTrace.processStackTrace(LOG::debug, StackTrace.DEFAULT_EXCLUDES, message, 3);
+            StackTrace.processStackTrace(LOG::debug, StackTrace.DEFAULT_EXCLUDES, text, 3);
         }
     }
 
 
     /**
      * Find the trusted certificate which issued the given certificate: its subject must be the issuer
-     * of the certificate and its public key must verify the signature of the certificate.
+     * of the certificate and its public key must verify the signature of the certificate. A CA can have several
+     * certificates (e.g. renewed or cross-signed): a valid one is preferred, then a self-signed one.
      *
      * @param cert the certificate
      * @return the trusted issuer or null if it is not trusted
      */
     private X509Certificate findTrustedIssuer(X509Certificate cert) {
         // a trusted self-signed certificate is its own issuer: its signature was already verified with the chain
-        if (cert.getSubjectX500Principal().equals(cert.getIssuerX500Principal()) && trustedCerts.contains(cert)) {
+        if (trustedCerts.contains(cert) && isSelfSigned(cert)) {
             return cert;
         }
 
+        X509Certificate issuer = null;
+        int issuerRank = -1;
         for (X509Certificate candidate : trustedCerts) {
             if (candidate.getSubjectX500Principal().equals(cert.getIssuerX500Principal())) {
                 try {
                     cert.verify(candidate.getPublicKey());
-                    return candidate;
+                    int rank = getIssuerRank(candidate);
+                    if (rank > issuerRank) {
+                        issuer = candidate;
+                        issuerRank = rank;
+                    }
                 } catch (GeneralSecurityException | RuntimeException e) {
                     if (LOG.isDebugEnabled()) {
                         LOG.debug("Trusted certificate [{}] did not sign the certificate: {}", candidate.getSubjectX500Principal(), e.getMessage());
@@ -505,7 +555,95 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
                 }
             }
         }
-        return null;
+        return issuer;
+    }
+
+
+    /**
+     * Get the rank of a possible issuer, a higher rank is preferred: first a valid certificate, then a self-signed one, then
+     * one whose own issuer is trusted (a CA can have several cross-signed certificates).
+     *
+     * @param certificate the certificate
+     * @return the rank
+     */
+    private int getIssuerRank(X509Certificate certificate) {
+        int rank = 0;
+        if (isSelfSigned(certificate)) {
+            rank = 2;
+        } else if (hasValidTrustedIssuer(certificate)) {
+            rank = 1;
+        }
+
+        if (isValid(certificate)) {
+            rank += 4;
+        }
+        return rank;
+    }
+
+
+    /**
+     * Check if a certificate is self-signed. The same subject and issuer are not enough: if a CA changes its key, there can
+     * be a certificate with the new key which is signed with the old one.
+     *
+     * @param certificate the certificate
+     * @return true if it is signed with its own key
+     */
+    private boolean isSelfSigned(X509Certificate certificate) {
+        if (!certificate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal())) {
+            return false;
+        }
+
+        try {
+            certificate.verify(certificate.getPublicKey());
+            return true;
+        } catch (GeneralSecurityException | RuntimeException e) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Certificate [{}] is not self-signed: {}", certificate.getSubjectX500Principal(), e.getMessage());
+            }
+            return false;
+        }
+    }
+
+
+    /**
+     * Check if a valid issuer of the certificate is trusted.
+     *
+     * @param certificate the certificate
+     * @return true if a valid issuer is trusted
+     */
+    private boolean hasValidTrustedIssuer(X509Certificate certificate) {
+        for (X509Certificate candidate : trustedCerts) {
+            if (candidate.getSubjectX500Principal().equals(certificate.getIssuerX500Principal()) && isValid(candidate)) {
+                try {
+                    certificate.verify(candidate.getPublicKey());
+                    return true;
+                } catch (GeneralSecurityException | RuntimeException e) {
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("Trusted certificate [{}] is not the issuer of the CA certificate: {}", candidate.getSubjectX500Principal(), e.getMessage());
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+
+    /**
+     * Check if a trusted certificate is currently valid.
+     *
+     * @param certificate the certificate
+     * @return true if it is valid
+     */
+    private boolean isValid(X509Certificate certificate) {
+        try {
+            certificate.checkValidity();
+            return true;
+        } catch (CertificateException e) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Trusted certificate [{}] is not valid: {}", certificate.getSubjectX500Principal(), e.getMessage());
+            }
+            return false;
+        }
     }
 
 
@@ -520,15 +658,15 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         try {
             cacert.checkValidity();
         } catch (CertificateExpiredException ex) {
-            certCheckResult.set(CERT_CAEXPIRED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CA_EXPIRED);
             logRejection("CA Certificate Expired on Server Certificate Verification: ");
-            throw new CertificateException("CA Certificate Expired on Server Certificate Verification!");
+            throw new CertificateException("CA Certificate Expired on Server Certificate Verification!", ex);
         } catch (CertificateNotYetValidException ex) {
-            certCheckResult.set(CERT_CAEXPIRED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CA_EXPIRED);
             logRejection("CA Certificate Expired on Server Certificate Verification: ");
-            throw new CertificateException("CA Certificate Expired on Server Certificate Verification");
+            throw new CertificateException("CA Certificate Expired on Server Certificate Verification", ex);
         } catch (Exception ex) {
-            certCheckResult.set(CERT_CHECKFAILED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
             logRejection("Fatal Error on Server Certificate Verification: ");
             throw new CertificateException("Fatal Error on Server Certificate Verification!", ex);
         }
@@ -542,6 +680,8 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      * @throws CertificateException In case of a certificate error
      */
     protected void checkCertificateChain(X509Certificate[] chain) throws CertificateException {
+        // a server may omit the root certificate: complete the chain with the trusted issuers
+        X509Certificate[] completeChain = completeChain(chain);
         try {
             // verify that the subject certificate has been properly signed by the issuer;
             // only pass a consumer if debug is enabled, otherwise the chain description is built for nothing
@@ -549,32 +689,32 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
             if (LOG.isDebugEnabled()) {
                 consumer = LOG::debug;
             }
-            certificateVerifier.verifyCertificateChain(consumer, chain);
+            certificateVerifier.verifyCertificateChain(consumer, completeChain);
         } catch (SignatureException ex) {
-            certCheckResult.set(CERT_INVALIDSIGNATURE);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.INVALID_SIGNATURE);
             logRejection("Invalid Signature on Server Certificate Verification: ");
-            throw new CertificateException("Invalid Signature Error on Server Certificate Verification!");
+            throw new CertificateException("Invalid Signature Error on Server Certificate Verification!", ex);
         } catch (CertificateExpiredException ex) {
-            certCheckResult.set(CERT_CERTEXPIRED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CERTIFICATE_EXPIRED);
             logRejection("Certificate Expired on Server Certificate Verification: ");
-            throw new CertificateException("Certificate Expired on Server Certificate Verification!");
+            throw new CertificateException("Certificate Expired on Server Certificate Verification!", ex);
         } catch (CertificateNotYetValidException ex) {
-            certCheckResult.set(CERT_CERTEXPIRED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CERTIFICATE_EXPIRED);
             logRejection("Certificate Expired on Server Certificate Verification: ");
-            throw new CertificateException("Certificate Expired on Server Certificate Verification!");
+            throw new CertificateException("Certificate Expired on Server Certificate Verification!", ex);
         } catch (CertificateException ex) {
-            if (!trustedCerts.contains(chain[chain.length - 1])) {
+            if (!trustedCerts.contains(completeChain[completeChain.length - 1])) {
                 // the verifier rejected the root certificate: report it as unknown CA
-                certCheckResult.set(CERT_UNKNOWNCA);
+                certCheckResult.set(ToolariumTrustManagerCheckResult.UNKNOWN_CA);
                 logRejection("Unknown CA, Server Certificate Verification: ");
-                throw new CertificateException("Unknown CA, Server Certificate Verification!");
+                throw new CertificateException("Unknown CA, Server Certificate Verification!", ex);
             }
 
-            certCheckResult.set(CERT_CHECKFAILED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
             logRejection("Fatal Error on Server Certificate Verification: ");
             throw new CertificateException("Fatal Error on Server Certificate Verification!", ex);
         } catch (Exception ex) {
-            certCheckResult.set(CERT_CHECKFAILED);
+            certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
             logRejection("Fatal Error on Server Certificate Verification: ");
             throw new CertificateException("Fatal Error on Server Certificate Verification!", ex);
         }
@@ -582,17 +722,73 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
 
 
     /**
-     * Check if the given certificate should be trusted and added to the trusted certificate list.
+     * Find the valid trusted root certificate of a CA which has the same name and key as the given CA certificate.
      *
-     * <p><strong>WARNING:</strong> This default implementation uses a trust-on-first-use (TOFU)
-     * policy and unconditionally returns {@code true}, accepting <em>any</em> server certificate
-     * without CA validation. This is intentional for internal PKI / self-signed certificate
-     * scenarios, but is <strong>not safe for production use against public CAs</strong>.
-     * Subclasses must override this method to enforce a proper trust policy (e.g. pin to a
-     * known certificate fingerprint or validate against a local trust store).</p>
+     * @param certificate the received CA certificate
+     * @return the trusted root certificate or null if there is none or if the given certificate is a trusted root certificate itself
+     */
+    private X509Certificate findTrustedRoot(X509Certificate certificate) {
+        if (certificate == null || trustedCerts.contains(certificate) && isSelfSigned(certificate)) {
+            return null;
+        }
+
+        for (X509Certificate candidate : trustedCerts) {
+            if (!candidate.equals(certificate)
+                    && candidate.getSubjectX500Principal().equals(certificate.getSubjectX500Principal())
+                    && candidate.getPublicKey().equals(certificate.getPublicKey())
+                    && isValid(candidate) && isSelfSigned(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+
+    /**
+     * Complete a chain which does not end with a self-signed certificate: the missing issuers are taken from the
+     * trusted certificates. If an issuer is not trusted, the chain is returned as far as it could be completed.
+     *
+     * @param chain the received chain, the leaf first
+     * @return the completed chain
+     */
+    private X509Certificate[] completeChain(X509Certificate[] chain) {
+        for (int i = 1; i < chain.length; i++) {
+            X509Certificate root = findTrustedRoot(chain[i]);
+            if (root != null) {
+                // the CA has a trusted root certificate with the same key: the received certificate of another issuer
+                // (e.g. of the old key of the CA) and the rest of the chain are not needed
+                X509Certificate[] result = Arrays.copyOf(chain, i + 1);
+                result[i] = root;
+                return result;
+            }
+        }
+
+        List<X509Certificate> result = new ArrayList<>(Arrays.asList(chain));
+        X509Certificate last = chain[chain.length - 1];
+        while (last != null && !isSelfSigned(last)) {
+            X509Certificate issuer = findTrustedIssuer(last);
+            if (issuer == null || result.contains(issuer)) {
+                break;
+            }
+
+            result.add(issuer);
+            last = issuer;
+        }
+        return result.toArray(new X509Certificate[0]);
+    }
+
+
+    /**
+     * Additional check of the server certificate, by default every certificate is accepted. Subclasses can override this
+     * method to restrict the accepted server certificates, e.g. to pin a known certificate.
+     *
+     * <p>It is only called for the certificate of the server itself (not for the CA certificates of its chain), and only
+     * after the certificate chain was verified successfully: an unknown certificate is rejected before and can not be
+     * accepted with this method. It is not called if the verification is disabled, see
+     * {@link #setVerifyCertificate(boolean)}.</p>
      *
      * @param certificate the server certificate
-     * @return true if the server certificate should be trusted
+     * @return true to accept the server certificate; false to reject the connection with a {@link CertificateException}
      */
     protected boolean trustServerCertificate(X509Certificate certificate) {
         return true;
@@ -603,7 +799,8 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
      * Gets the host name used for hostname verification during server certificate checks.
      *
      * <p>Returns the host name set by the constructor or {@link #setHostname(String)}.
-     * <strong>WARNING:</strong> if no host name is set ({@code null}), hostname verification is
+     * If no host name is set ({@code null}), the host name or IP address of the connection is verified.
+     * <strong>WARNING:</strong> if it is not known either, hostname verification is
      * <em>skipped entirely</em> and a warning is logged once. Subclasses may override this method
      * to provide the host name dynamically.</p>
      *
@@ -676,16 +873,22 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         }
 
         for (X509Certificate certificate : chain) {
-            if (!constraints.permits(EnumSet.of(CryptoPrimitive.SIGNATURE), certificate.getSigAlgName(), null)
-                    || !constraints.permits(EnumSet.of(CryptoPrimitive.SIGNATURE), certificate.getPublicKey())) {
-                throw new CertificateException("Algorithm constraints check failed on certificate '" + certificate.getSubjectX500Principal().getName() + "'!");
+            // the trust in a root certificate does not depend on its own signature, so only its key is checked
+            boolean isTrustedRoot = trustedCerts.contains(certificate) && isSelfSigned(certificate);
+            boolean isSignaturePermitted = isTrustedRoot || constraints.permits(EnumSet.of(CryptoPrimitive.SIGNATURE), certificate.getSigAlgName(), null);
+            if (!isSignaturePermitted || !constraints.permits(EnumSet.of(CryptoPrimitive.SIGNATURE), certificate.getPublicKey())) {
+                String message = "Algorithm constraints check failed on certificate '" + certificate.getSubjectX500Principal().getName() + "'!";
+                certCheckResult.set(ToolariumTrustManagerCheckResult.CHECK_FAILED);
+                logRejection(message);
+                throw new CertificateException(message);
             }
         }
     }
 
 
     /**
-     * Get the peer host of a socket: the peer host of the handshake session if available, otherwise the host name of the remote address.
+     * Get the peer host of a socket: the peer host of the handshake session if available, otherwise the host name which was
+     * used to connect, or the IP address if the name is not known.
      *
      * @param socket the socket or null
      * @return the peer host or null
@@ -703,7 +906,13 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         }
 
         if (socket.getInetAddress() != null) {
-            return socket.getInetAddress().getHostName();
+            // no reverse lookup of the name: who controls the DNS entry of the address could choose the name which is verified
+            String address = socket.getInetAddress().toString(); // [name]/[address], the name is empty if it is not known
+            int separator = address.lastIndexOf('/');
+            if (separator > 0) {
+                return address.substring(0, separator);
+            }
+            return socket.getInetAddress().getHostAddress();
         }
         return null;
     }
@@ -778,12 +987,19 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         }
 
         // fallback: the most specific (last) common name
-        X500Name x500name = new X500Name(cert.getSubjectX500Principal().getName());
-        RDN[] cns = x500name.getRDNs(BCStyle.CN);
+        // the encoded name has the most specific name at the end, its text form (RFC 2253) has the reverse order
+        RDN[] cns = X500Name.getInstance(cert.getSubjectX500Principal().getEncoded()).getRDNs(BCStyle.CN);
         if (cns == null || cns.length == 0) {
             return false;
         }
-        return matchesDnsName(IETFUtils.valueToString(cns[cns.length - 1].getFirst().getValue()), host);
+
+        String commonName = null;
+        for (AttributeTypeAndValue attribute : cns[cns.length - 1].getTypesAndValues()) {
+            if (BCStyle.CN.equals(attribute.getType())) {
+                commonName = IETFUtils.valueToString(attribute.getValue());
+            }
+        }
+        return matchesDnsName(commonName, host);
     }
 
 
@@ -846,7 +1062,8 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
     /**
      * Checks if a DNS name of a certificate matches the host name (case-insensitive). A wildcard is only
      * supported as the complete left-most label and matches exactly one label; it requires at least two
-     * further labels (e.g. {@code *.com} is not accepted).
+     * further labels (e.g. {@code *.com} is not accepted) and is not accepted directly below a well-known public suffix
+     * (e.g. {@code *.co.uk}); the list of these suffixes is not complete.
      *
      * @param inputPattern the DNS name from the certificate
      * @param inputHost the host name
@@ -858,14 +1075,14 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         }
 
         String pattern = stripTrailingDot(inputPattern.trim().toLowerCase(Locale.ROOT));
-        String host = stripTrailingDot(inputHost.trim().toLowerCase(Locale.ROOT));
+        String host = stripTrailingDot(toAsciiHostname(inputHost.trim()).toLowerCase(Locale.ROOT));
         if (pattern.isEmpty() || host.isEmpty()) {
             return false;
         }
 
         if (pattern.startsWith("*.")) {
             String suffix = pattern.substring(1); // e.g. ".example.com"
-            if (suffix.indexOf('.', 1) < 0 || suffix.indexOf('*') >= 0 || !host.endsWith(suffix)) {
+            if (suffix.indexOf('.', 1) < 0 || suffix.indexOf('*') >= 0 || !host.endsWith(suffix) || PUBLIC_SUFFIXES.contains(suffix.substring(1))) {
                 return false;
             }
             String label = host.substring(0, host.length() - suffix.length());
@@ -873,6 +1090,24 @@ public class ToolariumTrustManager extends X509ExtendedTrustManager {
         }
 
         return pattern.equals(host);
+    }
+
+
+    /**
+     * Convert an internationalized host name to its ASCII form, which is used in certificates.
+     *
+     * @param host the host name
+     * @return the ASCII form or the host name itself if it can not be converted
+     */
+    private String toAsciiHostname(String host) {
+        try {
+            return IDN.toASCII(host);
+        } catch (IllegalArgumentException e) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Could not convert the host name [{}]: {}", host, e.getMessage());
+            }
+            return host;
+        }
     }
 
 

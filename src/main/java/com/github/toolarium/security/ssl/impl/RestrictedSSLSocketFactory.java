@@ -128,7 +128,7 @@ public class RestrictedSSLSocketFactory extends SSLSocketFactory {
             SSLSocket sslSocket = (SSLSocket) socket;
             try {
                 sslSocket.setEnabledCipherSuites(cipherSuites.clone());
-                String[] protocols = RestrictionSupport.selectProtocols(sslSocket.getSupportedProtocols());
+                String[] protocols = RestrictionSupport.selectProtocols(sslSocket.getEnabledProtocols(), sslSocket.getSupportedProtocols());
                 if (protocols.length > 0) {
                     sslSocket.setEnabledProtocols(protocols);
                 }

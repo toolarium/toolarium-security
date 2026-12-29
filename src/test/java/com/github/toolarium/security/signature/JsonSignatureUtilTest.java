@@ -18,6 +18,7 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Security;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,6 +63,15 @@ public class JsonSignatureUtilTest {
 
 
     /**
+     * Remove the provider, so other tests do not depend on it.
+     */
+    @AfterAll
+    public static void removeProvider() {
+        Security.removeProvider(BC);
+    }
+
+
+    /**
      * Test
      * 
      * @throws GeneralSecurityException occurs, if the test contains errors.
@@ -70,7 +80,7 @@ public class JsonSignatureUtilTest {
     @Test
     public void testRSA2048() throws GeneralSecurityException, IOException {
         Security.addProvider(new BouncyCastleProvider());
-        doSignAndValidate(BC, RSA, 2024, SHA256WITH_RSA, TEST_JSON);
+        doSignAndValidate(BC, RSA, 2048, SHA256WITH_RSA, TEST_JSON);
     }
 
     
@@ -207,5 +217,24 @@ public class JsonSignatureUtilTest {
         // decode signature and compare
         boolean result = JsonSignatureUtil.getInstance().verify(provider, signatureAlgorithm, publicKey, jsonResponse);
         assertTrue(result);
+    }
+
+
+    /**
+     * Only a single JSON object can be signed, otherwise the signed document could contain a second request.
+     *
+     * @throws GeneralSecurityException in case of error
+     */
+    @Test
+    public void testSignSingleObject() throws GeneralSecurityException {
+        KeyPair keyPair = PKIUtil.getInstance().generateKeyPair(null, "RSA", 2048);
+        String algorithm = "SHA256withRSA";
+        for (String json : new String[] {"{\"a\":1},\"request\":{\"a\":2}", "{\"a\":1]}", "{\"a\":\"}", "{\"a\":{}", "{hello}", "{\"a\":1 /*\"*/ },\"request\":{\"b\":2 /*\"*/ }"}) {
+            assertThrows(IllegalArgumentException.class, () -> JsonSignatureUtil.getInstance().sign(null, algorithm, keyPair.getPrivate(), json), json);
+        }
+
+        String json = "{\"n\":[-1.5E+3, true, false, null],\r\n\t\"a\":[{\"b\":\"}],{\\\"\"}, {}], \"c\":{\"d\":\"\\\\\"}}";
+        String signed = JsonSignatureUtil.getInstance().sign(null, algorithm, keyPair.getPrivate(), json);
+        assertTrue(JsonSignatureUtil.getInstance().verify(null, algorithm, keyPair.getPublic(), signed));
     }
 }

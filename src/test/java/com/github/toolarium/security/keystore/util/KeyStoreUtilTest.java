@@ -14,12 +14,14 @@ import com.github.toolarium.security.certificate.CertificateUtilFactory;
 import com.github.toolarium.security.certificate.dto.CertificateStore;
 import com.github.toolarium.security.pki.util.PKIUtil;
 import java.io.FileOutputStream;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyPair;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,6 +48,9 @@ public class KeyStoreUtilTest {
     /** Defines the PKCS12 test password (plain chars for JDK API calls that require char[]) */
     private static final String PKCS12_PASSWORD = "123456";
     private static final Logger LOG = LoggerFactory.getLogger(KeyStoreUtilTest.class);
+
+    @TempDir
+    private Path tempDir;
     
     
     /**
@@ -65,7 +70,7 @@ public class KeyStoreUtilTest {
     public void createNewKeyStoreInMemory() throws Exception {
         KeyStore ks = KeyStoreUtil.getInstance().createKeyStore(null);
         assertNotNull(ks);
-        assertEquals("pkcs12", ks.getType());
+        assertEquals(KeyStore.getDefaultType(), ks.getType());
 
         // create new certificate
         CertificateStore certificateStore = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate("myCertificate");
@@ -87,10 +92,10 @@ public class KeyStoreUtilTest {
      */
     @Test
     public void createNewKeyStoreStoredAsFile() throws Exception {
-        String file = "build/keystore.p12";
+        String file = tempDir.resolve("created").toString();
         KeyStore ks1 = KeyStoreUtil.getInstance().createKeyStore(file, PKCS12_PASSWORD.toCharArray());
         assertNotNull(ks1);
-        assertEquals("pkcs12", ks1.getType());
+        assertEquals(KeyStore.getDefaultType(), ks1.getType());
 
         // create new certificate
         CertificateStore certificateStore = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate("myCertificate");

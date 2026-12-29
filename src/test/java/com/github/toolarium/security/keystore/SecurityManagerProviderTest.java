@@ -5,6 +5,7 @@
  */
 package com.github.toolarium.security.keystore;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import com.github.toolarium.security.certificate.util.PKIUtilTest;
@@ -14,6 +15,7 @@ import com.github.toolarium.security.keystore.util.KeyStoreUtilTest;
 import java.io.IOException;
 import java.nio.file.Paths;
 import java.security.GeneralSecurityException;
+import javax.net.ssl.X509KeyManager;
 import org.junit.jupiter.api.Test;
 
 
@@ -48,6 +50,9 @@ public class SecurityManagerProviderTest {
         ISecurityManagerProvider securityManagerProvider = SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(null, keyManagerKeyStoreConfiguration);
         assertNotNull(securityManagerProvider);
         assertNotNull(securityManagerProvider.getKeyManagers());
-        assertNotNull(securityManagerProvider.getTrustManagers());
+        X509KeyManager keyManager = (X509KeyManager) securityManagerProvider.getKeyManagers()[0];
+        assertEquals(1, keyManager.getServerAliases("RSA", null).length);
+        assertNotNull(keyManager.getPrivateKey(keyManager.getServerAliases("RSA", null)[0]));
+        assertEquals(1, securityManagerProvider.getTrustManagers().length);
     }
 }

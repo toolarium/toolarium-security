@@ -6,6 +6,7 @@
 package com.github.toolarium.security.keystore;
 
 import com.github.toolarium.common.security.ISecuredSecretValue;
+import com.github.toolarium.common.security.SecureSecret;
 import com.github.toolarium.common.security.SecuredValueFactory;
 import com.github.toolarium.security.certificate.CertificateUtilFactory;
 import com.github.toolarium.security.certificate.dto.CertificateStore;
@@ -16,8 +17,11 @@ import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
+import java.util.Collections;
+import java.util.Date;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.TrustManager;
 import org.slf4j.Logger;
@@ -37,8 +41,8 @@ public final class SecurityManagerProviderFactory {
     public static final String DEFAULT_PASSWORD = "changit";
 
     private static final Logger LOG = LoggerFactory.getLogger(SecurityManagerProviderFactory.class);
-    
-    
+
+
     /**
      * Private class, the only instance of the singelton which will be created by accessing the holder class.
      *
@@ -90,7 +94,7 @@ public final class SecurityManagerProviderFactory {
      * Get the security manager provider with self-signed certificate and added to the trust store.
      *
      * @param certificateStoreAlias the certificate store alias
-     * @param keyStorePassword the key store password
+     * @param keyStorePassword the key store password; the array is zeroed, pass a copy if it is needed again
      * @return the security manager provider
      * @throws GeneralSecurityException in case of error
      */
@@ -101,11 +105,14 @@ public final class SecurityManagerProviderFactory {
 
     
     /**
-     * Get the security manager provider with self-signed certificate and added to the trust store. 
-     * 
-     * @param keyStoreFile the key store file or null. In case of null, it will be created only in memory; otherwise the created key store will be saved.
+     * Get the security manager provider with self-signed certificate and added to the trust store. If the key store file
+     * already contains a key with the given alias, it is reused, also if its certificate is expired (a warning is logged,
+     * and the expired certificate is not added to the trust store); delete the entry to get a new key. Otherwise a new key
+     * and certificate are created and saved.
+     *
+     * @param keyStoreFile the key store file (PKCS12) or null. In case of null, a new key is created only in memory.
      * @param provider the provider or null
-     * @param keyStorePassword the key store password
+     * @param keyStorePassword the key store password; the array is zeroed, pass a copy if it is needed again
      * @param certificateStoreAlias the certificate store alias
      * @return the security manager provider
      * @throws GeneralSecurityException in case of error
@@ -130,12 +137,12 @@ public final class SecurityManagerProviderFactory {
     private ISecurityManagerProvider getSecurityManagerProvider(String keyStoreFile, String provider, ISecuredSecretValue keyStorePassword, String certificateStoreAlias)
             throws GeneralSecurityException {
         try {
-            // create key store
-            CertificateStore certificateStore = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(certificateStoreAlias);
-            final KeyStore keyStore = certificateStore.toKeyStore(certificateStoreAlias, keyStorePassword);
-
-            if (keyStoreFile != null) {
-                KeyStoreUtil.getInstance().writePKCS12KeyStore(keyStoreFile, provider, certificateStoreAlias, certificateStore.getKeyPair().getPrivate(), certificateStore.getCertificates(), keyStorePassword);
+            KeyStore keyStore;
+            if (keyStoreFile == null) {
+                CertificateStore certificateStore = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(certificateStoreAlias);
+                keyStore = certificateStore.toKeyStore(certificateStoreAlias, keyStorePassword);
+            } else {
+                keyStore = readOrCreateKeyStore(keyStoreFile, provider, keyStorePassword, certificateStoreAlias);
             }
 
             return getSecurityManagerProvider(keyStore, keyStorePassword, certificateStoreAlias);
@@ -144,14 +151,14 @@ public final class SecurityManagerProviderFactory {
         }
     }
 
-    
+
     /**
      * Get the key store file and added the certificate to the trust store. 
      * 
      * @param keyStoreFile the key store file
      * @param type the key store type
      * @param provider the provider or null
-     * @param keyStorePassword the key store password
+     * @param keyStorePassword the key store password; the array is zeroed, pass a copy if it is needed again
      * @param certificateStoreAlias the certificate store alias
      * @return the security manager provider
      * @throws GeneralSecurityException in case of error
@@ -173,7 +180,7 @@ public final class SecurityManagerProviderFactory {
      * Get the key store file and added the certificate to the trust store. 
      * 
      * @param keyStore the key store
-     * @param keyStorePassword the key store password
+     * @param keyStorePassword the key store password; the array is zeroed, pass a copy if it is needed again
      * @param certificateStoreAlias the certificate store alias
      * @return the security manager provider
      * @throws GeneralSecurityException in case of error
@@ -196,6 +203,10 @@ public final class SecurityManagerProviderFactory {
     private ISecurityManagerProvider getSecurityManagerProvider(KeyStore keyStore, ISecuredSecretValue keyStorePassword, String certificateStoreAlias)
             throws GeneralSecurityException {
         try {
+            if (keyStore == null) {
+                throw new GeneralSecurityException("Invalid key store (null)!");
+            }
+
             // get certificate
             Certificate certificate = null;
             if (certificateStoreAlias != null) {
@@ -239,7 +250,8 @@ public final class SecurityManagerProviderFactory {
      *
      * @param trustKeyStoreFile the trust key store file or null to use the default
      * @param keyStoreFile the key store file
-     * @param keyStorePassword the key store password
+     * @param keyStorePassword the password of both files; use {@link #getSecurityManagerProvider(IKeyStoreConfiguration, IKeyStoreConfiguration)} for different passwords.
+     *        If the trust key store can not be read with it, it is used without integrity check and a warning is logged
      * @return the security manager provider
      * @throws IOException in case of a file read error
      * @throws GeneralSecurityException in case of error
@@ -255,7 +267,8 @@ public final class SecurityManagerProviderFactory {
      *
      * @param trustKeyStoreFile the trust key store file or null to use the default
      * @param keyStoreFile the key store file
-     * @param keyStorePassword the key store password
+     * @param keyStorePassword the password of both files; use {@link #getSecurityManagerProvider(IKeyStoreConfiguration, IKeyStoreConfiguration)} for different passwords.
+     *        If the trust key store can not be read with it, it is used without integrity check and a warning is logged
      * @param keyStoreType the key store type or null
      * @return the security manager provider
      * @throws IOException in case of a file read error
@@ -263,6 +276,10 @@ public final class SecurityManagerProviderFactory {
      */
     public ISecurityManagerProvider getSecurityManagerProvider(File trustKeyStoreFile, File keyStoreFile, ISecuredSecretValue keyStorePassword, String keyStoreType)
             throws GeneralSecurityException, IOException {
+        if (keyStoreFile == null) {
+            throw new GeneralSecurityException("Invalid key store file (null)!");
+        }
+
         KeyStore trustKeyStore = readTrustKeyStore(trustKeyStoreFile, keyStoreType, keyStorePassword);
         KeyStore keyStore = KeyStoreUtil.getInstance().readKeyStore(keyStoreFile.getPath(), keyStoreType, null, keyStorePassword);
         return new SecurityManagerProviderImpl(trustKeyStore, keyStore, keyStorePassword);
@@ -272,14 +289,19 @@ public final class SecurityManagerProviderFactory {
     /**
      * Get the security manager provider
      *
-     * @param trustKeyStoreConfiguration the trust key store configuration or null to use the default
-     * @param keyStoreConfiguration the key store file
+     * @param trustKeyStoreConfiguration the trust key store configuration or null to use the default; its alias is not used, all its certificates are trusted
+     * @param keyStoreConfiguration the key store configuration. If an alias is set, only its key is used; if there is no key with this alias, a warning is
+     *        logged and all keys are used
      * @return the security manager provider
      * @throws IOException in case of a file read error
      * @throws GeneralSecurityException in case of error
      */
     public ISecurityManagerProvider getSecurityManagerProvider(IKeyStoreConfiguration trustKeyStoreConfiguration, IKeyStoreConfiguration keyStoreConfiguration)
             throws GeneralSecurityException, IOException {
+        if (keyStoreConfiguration == null || keyStoreConfiguration.getKeyStoreFile() == null) {
+            throw new GeneralSecurityException("Invalid key store configuration, the key store file is missing!");
+        }
+
         KeyStore trustKeyStore = null; // default -> JAVA_HOME/jre/lib/security/cacerts
         if (trustKeyStoreConfiguration != null && trustKeyStoreConfiguration.getKeyStoreFile() != null) {
             trustKeyStore = KeyStoreUtil.getInstance().readKeyStore(trustKeyStoreConfiguration.getKeyStoreFile().getPath(),
@@ -293,13 +315,138 @@ public final class SecurityManagerProviderFactory {
                                                                     keyStoreConfiguration.getKeyStoreProvider(),
                                                                     keyStoreConfiguration.getKeyStorePassword());
 
-        return new SecurityManagerProviderImpl(trustKeyStore, keyStore, keyStoreConfiguration.getKeyStorePassword());
+        return new SecurityManagerProviderImpl(trustKeyStore, selectKey(keyStore, keyStoreConfiguration), keyStoreConfiguration.getKeyStorePassword());
+    }
+
+
+    /**
+     * Get the key store with the key of the given alias: an existing key of the file is reused, otherwise a new key with
+     * a self-signed certificate is created and saved. It is synchronized, so concurrent calls get the same key.
+     *
+     * @param keyStoreFile the key store file
+     * @param provider the provider or null
+     * @param keyStorePassword the key store password
+     * @param certificateStoreAlias the certificate store alias
+     * @return the key store
+     * @throws IOException in case of a file read or write error
+     * @throws GeneralSecurityException in case of error
+     */
+    private synchronized KeyStore readOrCreateKeyStore(String keyStoreFile, String provider, ISecuredSecretValue keyStorePassword, String certificateStoreAlias)
+            throws GeneralSecurityException, IOException {
+        if (certificateStoreAlias != null && new File(keyStoreFile).exists()) {
+            KeyStore existingKeyStore;
+            try {
+                existingKeyStore = KeyStoreUtil.getInstance().readPKCS12KeyStore(keyStoreFile, provider, keyStorePassword);
+            } catch (IOException e) {
+                throw new IOException("Could not read existing keystore [" + keyStoreFile + "], it is not overwritten: " + e.getMessage(), e);
+            }
+
+            if (existingKeyStore.isKeyEntry(certificateStoreAlias)) {
+                // only the requested key is used: the file can contain other keys, which must not be presented
+                CertificateStore existing = KeyStoreUtil.getInstance().readPKCS12KeyPair(keyStoreFile, provider, certificateStoreAlias, keyStorePassword);
+                checkExpiration(existing.getCertificates()[0], keyStoreFile, certificateStoreAlias);
+                return existing.toKeyStore(certificateStoreAlias, keyStorePassword);
+            }
+        }
+
+        CertificateStore certificateStore = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(certificateStoreAlias);
+        KeyStoreUtil.getInstance().writePKCS12KeyStore(keyStoreFile, provider, certificateStoreAlias, certificateStore.getKeyPair().getPrivate(), certificateStore.getCertificates(), keyStorePassword);
+        return certificateStore.toKeyStore(certificateStoreAlias, keyStorePassword);
+    }
+
+
+    /**
+     * Log a warning if the certificate of a reused key is expired.
+     *
+     * @param certificate the certificate
+     * @param keyStoreFile the key store file
+     * @param certificateStoreAlias the certificate store alias
+     */
+    private void checkExpiration(X509Certificate certificate, String keyStoreFile, String certificateStoreAlias) {
+        Date notAfter = certificate.getNotAfter();
+        if (notAfter.before(new Date())) {
+            LOG.warn("The certificate with the alias [{}] in the key store [{}] is expired (not after {}). It is still used, but not added to the trust store, and clients can reject it; delete the entry to get a new key and certificate.",
+                     certificateStoreAlias, keyStoreFile, notAfter);
+        }
+    }
+
+
+    /**
+     * Select the key of the configured alias. If the key store contains other private keys, a key store with only the
+     * selected key is returned. If there is no private key with this alias, a warning is logged and all keys are used.
+     *
+     * @param keyStore the key store
+     * @param configuration the key store configuration
+     * @return the key store to use
+     * @throws IOException in case of an I/O error
+     * @throws GeneralSecurityException in case of error
+     */
+    private KeyStore selectKey(KeyStore keyStore, IKeyStoreConfiguration configuration) throws GeneralSecurityException, IOException {
+        String alias = configuration.getKeyStoreAlias();
+        if (alias == null) {
+            return keyStore;
+        }
+
+        if (!keyStore.entryInstanceOf(alias, KeyStore.PrivateKeyEntry.class)) {
+            LOG.warn("There is no private key with the alias [{}] in the key store [{}], all its keys are used.", alias, configuration.getKeyStoreFile());
+            return keyStore;
+        }
+
+        int numberOfKeys = 0;
+        for (String name : Collections.list(keyStore.aliases())) {
+            if (keyStore.entryInstanceOf(name, KeyStore.PrivateKeyEntry.class)) {
+                numberOfKeys++;
+            }
+        }
+
+        if (numberOfKeys == 1) {
+            return keyStore;
+        }
+
+        ISecuredSecretValue password = configuration.getKeyStorePassword();
+        return KeyStoreUtil.getInstance().createPKCS12KeyStore(null, alias, getPrivateKey(keyStore, alias, password), keyStore.getCertificateChain(alias), password);
+    }
+
+
+    /**
+     * Get a private key of a key store
+     *
+     * @param keyStore the key store
+     * @param alias the alias
+     * @param password the password or null
+     * @return the private key
+     * @throws GeneralSecurityException in case of error or if the password is destroyed
+     */
+    private PrivateKey getPrivateKey(KeyStore keyStore, String alias, ISecuredSecretValue password) throws GeneralSecurityException {
+        if (password == null) {
+            return (PrivateKey) keyStore.getKey(alias, null);
+        }
+
+        SecureSecret secret = password.getValue();
+        if (secret == null || secret.isDestroyed()) {
+            throw new GeneralSecurityException("The password is destroyed!");
+        }
+
+        try {
+            return secret.useChars(chars -> {
+                try {
+                    return (PrivateKey) keyStore.getKey(alias, chars);
+                } catch (GeneralSecurityException e) {
+                    throw new IllegalArgumentException(e);
+                }
+            });
+        } catch (IllegalArgumentException e) {
+            if (e.getCause() instanceof GeneralSecurityException) {
+                throw (GeneralSecurityException) e.getCause();
+            }
+            throw e;
+        }
     }
 
 
     /**
      * Read the trust key store. If a password is given, it is used to read and verify the integrity of the trust key store.
-     * If the trust key store can not be read with the password (e.g. it has another password), it is read without
+     * If the trust key store can not be read with the password (it has another password or was changed), it is read without
      * integrity check and a warning is logged.
      *
      * @param trustKeyStoreFile the trust key store file or null to use the default
@@ -315,15 +462,21 @@ public final class SecurityManagerProviderFactory {
             return null;
         }
 
+        String error = null;
         if (password != null) {
             try {
                 return KeyStoreUtil.getInstance().readKeyStore(trustKeyStoreFile.getPath(), keyStoreType, null, password);
             } catch (IOException e) {
-                LOG.warn("Could not read the trust key store [{}] with the password, it is read without integrity check: {}", trustKeyStoreFile, e.getMessage());
+                error = e.getMessage();
             }
         }
 
-        return KeyStoreUtil.getInstance().readKeyStore(trustKeyStoreFile.getPath(), keyStoreType, null, null);
+        KeyStore trustKeyStore = KeyStoreUtil.getInstance().readKeyStore(trustKeyStoreFile.getPath(), keyStoreType, null, null);
+        if (error != null) {
+            LOG.warn("Could not read the trust key store [{}] with the password: it has another password or was changed. It is used without integrity check and contains {} readable certificate(s): {}",
+                     trustKeyStoreFile, trustKeyStore.size(), error);
+        }
+        return trustKeyStore;
     }
 
 

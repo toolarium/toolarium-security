@@ -22,11 +22,17 @@ import org.slf4j.LoggerFactory;
  *
  * <p>The method <code>checkResponse</code> checks a given response which should
  * be signed with a <code>PrivateKey</code>.</p>
+ *
+ * <p><b>WARNING:</b> The challenge is chosen by the other side and is signed unchanged. Use a key pair which is only used
+ * for challenge/response; otherwise the other side can send e.g. the content of a token (JWT) as challenge and gets a
+ * valid signature for it. A challenge which is a readable text is rejected, but other data can not be detected.</p>
  * 
  * @author patrick
  */
 public final class ChallengeResponseUtil {
     private static final Logger LOG = LoggerFactory.getLogger(ChallengeResponseUtil.class);
+    private static final int MIN_TEXT_LENGTH = 16;
+    private static final int MIN_CHALLENGE_SIZE = 16;
     
 
     /**
@@ -60,7 +66,7 @@ public final class ChallengeResponseUtil {
     /**
      * Returns a random number as base64 encoded string
      * 
-     * @param size the size in byte
+     * @param size the size in byte; use at least 16 bytes, a short challenge can occur again and its response can be reused
      * @return a random number of the given size with base64 encoded
      * @throws GeneralSecurityException in case of error
      */
@@ -73,6 +79,10 @@ public final class ChallengeResponseUtil {
             LOG.debug("Generating challenge ({} bytes)...", size);
         }
 
+        if (size < MIN_CHALLENGE_SIZE) {
+            LOG.warn("The challenge has only {} bytes, use at least {}: a short challenge can occur again and its response can be reused.", size, MIN_CHALLENGE_SIZE);
+        }
+
         byte[] challange = RandomGenerator.getInstance().nextBytes(size);
         return Base64.getEncoder().encode(challange);
     }
@@ -81,7 +91,7 @@ public final class ChallengeResponseUtil {
     /**
      * Checks the response given against the challenge verified with the certificate's public key
      * 
-     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA, RSA...
+     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA...
      * @param publicKey the public key
      * @param challenge the base64 encoded challenge
      * @param response the base64 encoded response
@@ -97,7 +107,7 @@ public final class ChallengeResponseUtil {
      * Checks the response given against the challenge verified with the certificate's public key
      * 
      * @param provider the provider
-     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA, RSA...
+     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA...
      * @param publicKey the public key
      * @param challenge the base64 encoded challenge
      * @param response the base64 encoded response
@@ -126,11 +136,11 @@ public final class ChallengeResponseUtil {
     /**
      * Generates a response based on the given challenge and private key using the specified algorithm and provider
      * 
-     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA, RSA...
+     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA...
      * @param challenge the base64 encoded challenge
-     * @param privateKey the private key as string
+     * @param privateKey the private key, only used for challenge/response
      * @return the signed response
-     * @throws GeneralSecurityException in case of error
+     * @throws GeneralSecurityException in case of error or if the challenge is a readable text instead of random data
      */
     public byte[] generateResponse(String algorithm, PrivateKey privateKey, byte[] challenge) throws GeneralSecurityException {
         return generateResponse(null, algorithm, privateKey, challenge);
@@ -141,11 +151,11 @@ public final class ChallengeResponseUtil {
      * Generates a response based on the given challenge and private key using the specified algorithm and provider
      * 
      * @param provider the provider
-     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA, RSA...
-     * @param privateKey the private key
+     * @param algorithm the algorithm like: SHA256withRSA, SHA256withECDSA...
+     * @param privateKey the private key, only used for challenge/response
      * @param challenge the base64 encoded challenge
      * @return the signed response
-     * @throws GeneralSecurityException in case of error
+     * @throws GeneralSecurityException in case of error or if the challenge is a readable text instead of random data
      */
     public byte[] generateResponse(String provider, String algorithm, PrivateKey privateKey, byte[] challenge) throws GeneralSecurityException {
         if (LOG.isDebugEnabled()) {
@@ -157,8 +167,35 @@ public final class ChallengeResponseUtil {
         checkParameter(privateKey);
         checkParameter(challenge);
 
-        final byte[] result = SignatureUtil.getInstance().sign(provider, algorithm, privateKey, Base64.getDecoder().decode(challenge));
+        final byte[] data = decodeBase64(challenge, "challenge");
+        if (isReadableText(data)) {
+            throw new GeneralSecurityException("Invalid challenge, it is a readable text instead of random data and is not signed!");
+        }
+
+        final byte[] result = SignatureUtil.getInstance().sign(provider, algorithm, privateKey, data);
         return Base64.getEncoder().encode(result);
+    }
+
+
+    /**
+     * Check if the data is a readable text: only printable ASCII characters and line breaks. Short data is never seen as
+     * text, because short random data can consist of such characters by chance.
+     *
+     * @param data the data
+     * @return true if it is a readable text
+     */
+    private static boolean isReadableText(byte[] data) {
+        if (data.length < MIN_TEXT_LENGTH) {
+            return false;
+        }
+
+        for (byte b : data) {
+            boolean isPrintable = b >= ' ' && b <= '~';
+            if (!isPrintable && b != '\r' && b != '\n') {
+                return false;
+            }
+        }
+        return true;
     }
 
     

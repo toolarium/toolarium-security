@@ -18,8 +18,9 @@ import java.util.stream.Collectors;
 
 
 /**
- * Certificate test util.
- *  
+ * Creates certificates for tests. It is only meant for tests: do not use these certificates in production, use the
+ * {@link com.github.toolarium.security.certificate.ICertificateGenerator} instead.
+ *
  * @author patrick
  */
 public final class CertificateTestUtil {

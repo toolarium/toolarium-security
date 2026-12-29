@@ -10,8 +10,9 @@ import com.github.toolarium.common.security.SecureSecret;
 import com.github.toolarium.security.certificate.CertificateUtilFactory;
 import com.github.toolarium.security.certificate.dto.CertificateStore;
 import com.github.toolarium.security.pki.util.PKIUtil;
-import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -21,6 +22,7 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -34,7 +36,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Locale;
+import java.util.stream.Stream;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
@@ -49,8 +52,9 @@ import org.slf4j.LoggerFactory;
  */
 public final class KeyStoreUtil {
     private static final String PKCS12 = "PKCS12";
+    private static final int READ_BUFFER_SIZE = 8192;
     private static final Logger LOG = LoggerFactory.getLogger(KeyStoreUtil.class);
-    private static final ConcurrentHashMap<String, Object> FILE_LOCKS = new ConcurrentHashMap<String, Object>();
+    private static final Object[] FILE_LOCKS = Stream.generate(Object::new).limit(64).toArray();
     private volatile KeyStore cachedDefaultTrustKeyStore;
 
 
@@ -83,7 +87,8 @@ public final class KeyStoreUtil {
 
     
     /**
-     * Create a new keystore
+     * Create a new keystore in memory. It has the default type of the Java installation ({@link KeyStore#getDefaultType()}):
+     * PKCS12 since Java 9, but JKS on Java 8.
      *
      * @param password the password or null
      * @return the new keystore
@@ -96,12 +101,16 @@ public final class KeyStoreUtil {
 
 
     /**
-     * Create a new keystore
+     * Create a new keystore. An existing file is never overwritten, otherwise its keys would be lost: a warning is logged and
+     * the existing keystore is returned.
+     * It has the default type of the Java installation ({@link KeyStore#getDefaultType()}): PKCS12 since Java 9, but JKS on
+     * Java 8. The methods to read a PKCS#12 file can not read a JKS file; on Java 8 set the security property
+     * <code>keystore.type=pkcs12</code> to create PKCS#12 files.
      *
-     * @param fileName the filename
-     * @param password the password or null
-     * @return the new keystore
-     * @throws IOException in case of a file read error
+     * @param fileName the filename or null to create the keystore only in memory
+     * @param password the password; it can only be null or empty if the keystore is not written to a file
+     * @return the new keystore or, if the file already exists, the existing one
+     * @throws IOException in case of a file write error, or if an existing file can not be read, e.g. with another password
      * @throws GeneralSecurityException in case of error
      */
     public KeyStore createKeyStore(String fileName, char[] password) throws GeneralSecurityException, IOException {
@@ -114,8 +123,21 @@ public final class KeyStoreUtil {
         keyStore.load(null, pw);
         
         if (fileName != null && !fileName.trim().isEmpty()) {
-            // store away the keystore (atomic and only accessible by the owner)
-            writeKeyStoreFile(keyStore, fileName, pw);
+            synchronized (getFileLock(fileName)) {
+                if (Files.exists(new File(fileName).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    if (pw == null) {
+                        throw new GeneralSecurityException("Could not read existing keystore [" + fileName + "], a password is required!");
+                    }
+
+                    KeyStore existingKeyStore = KeyStore.getInstance(keyStore.getType());
+                    existingKeyStore.load(new ByteArrayInputStream(readKeyStoreFile(fileName)), pw);
+                    LOG.warn("The keystore [{}] already exists, it is not overwritten: the existing keystore with {} entries is used.", fileName, existingKeyStore.size());
+                    return existingKeyStore;
+                }
+
+                // store away the keystore (atomic and only accessible by the owner)
+                writeKeyStoreFile(keyStore, fileName, pw);
+            }
         }
         
         return keyStore;
@@ -179,11 +201,33 @@ public final class KeyStoreUtil {
             ks = KeyStore.getInstance(keyStoreType);
         }
         
-        try (InputStream in = new BufferedInputStream(new FileInputStream(new File(fileName)))) {
-            withSecret(password, chars -> ks.load(in, chars));
-        }
-
+        // the file is closed before the key store is loaded: on Windows an open file can not be replaced by a writer
+        final byte[] content = readKeyStoreFile(fileName);
+        withSecret(password, chars -> ks.load(new ByteArrayInputStream(content), chars));
         return ks;
+    }
+
+
+    /**
+     * Read the content of a key store file. It is serialized with a writer of the same file within the JVM.
+     *
+     * @param fileName the file to read
+     * @return the content
+     * @throws IOException in case of a file read error
+     */
+    private static byte[] readKeyStoreFile(String fileName) throws IOException {
+        synchronized (getFileLock(fileName)) {
+            try (InputStream in = new FileInputStream(new File(fileName))) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buffer = new byte[READ_BUFFER_SIZE];
+                int count = in.read(buffer);
+                while (count >= 0) {
+                    out.write(buffer, 0, count);
+                    count = in.read(buffer);
+                }
+                return out.toByteArray();
+            }
+        }
     }
 
 
@@ -225,18 +269,38 @@ public final class KeyStoreUtil {
             throw new GeneralSecurityException("Could not read the private key from keystore: " + fileName);
         }
         
-        return new CertificateStore(new KeyPair(cert.getPublicKey(), privKey), cert);
+        return new CertificateStore(new KeyPair(cert.getPublicKey(), privKey), getCertificateChain(ks, alias, cert));
     }
 
 
     /**
-     * Writes a PKCS12 file as key store
+     * Get the certificate chain of a key entry.
+     *
+     * @param keyStore the key store
+     * @param alias the alias of the key entry
+     * @param certificate the certificate of the key entry, used if the key store has no chain
+     * @return the certificate chain, the certificate of the key first
+     * @throws GeneralSecurityException in case of error
+     */
+    private static X509Certificate[] getCertificateChain(KeyStore keyStore, String alias, X509Certificate certificate) throws GeneralSecurityException {
+        Certificate[] chain = keyStore.getCertificateChain(alias);
+        if (chain == null || chain.length == 0) {
+            return new X509Certificate[] {certificate};
+        }
+
+        return Arrays.copyOf(chain, chain.length, X509Certificate[].class);
+    }
+
+
+    /**
+     * Writes a PKCS12 file as key store. An existing file is updated. Concurrent updates of the same file are only
+     * serialized within this JVM. If the file is a symbolic link, the link is replaced by the new file.
      *
      * @param fileName the file to read
      * @param alias the alias in the PKCS12 file
      * @param privateKey the private key
      * @param certificates the certificate chain
-     * @param password the password or null
+     * @param password the password (required)
      * @return the written key store
      * @throws GeneralSecurityException in case of error
      * @throws IOException in case of error
@@ -247,14 +311,15 @@ public final class KeyStoreUtil {
 
     
     /**
-     * Writes a PKCS12 file as key store
+     * Writes a PKCS12 file as key store. An existing file is updated. Concurrent updates of the same file are only
+     * serialized within this JVM. If the file is a symbolic link, the link is replaced by the new file.
      *
      * @param fileName the file to read
      * @param provider the provider or null
      * @param alias the alias in the PKCS12 file
      * @param privateKey the private key
      * @param certificates the certificate chain
-     * @param password the password or null
+     * @param password the password (required)
      * @return the written key store
      * @throws GeneralSecurityException in case of error
      * @throws IOException in case of error
@@ -344,14 +409,17 @@ public final class KeyStoreUtil {
 
 
     /**
-     * Get the lock object of a file. The same canonical file path always returns the same lock object within the JVM.
+     * Get the lock object of a file. The same canonical file path always returns the same lock object within the JVM;
+     * different files can share a lock object, so the number of lock objects is limited.
      *
      * @param fileName the file name
      * @return the lock object
      * @throws IOException in case the canonical path can not be resolved
      */
     private static Object getFileLock(String fileName) throws IOException {
-        return FILE_LOCKS.computeIfAbsent(new File(fileName).getCanonicalPath(), key -> new Object());
+        // lower case: on a case-insensitive file system the canonical path of a new file keeps the given case
+        String path = new File(fileName).getCanonicalPath().toLowerCase(Locale.ROOT);
+        return FILE_LOCKS[Math.floorMod(path.hashCode(), FILE_LOCKS.length)];
     }
 
 
@@ -367,9 +435,14 @@ public final class KeyStoreUtil {
      * @throws IOException in case of error
      */
     private void writeKeyStoreFile(KeyStore keyStore, String fileName, char[] password) throws GeneralSecurityException, IOException {
+        if (password == null) {
+            throw new GeneralSecurityException("Could not write keystore [" + fileName + "], a password is required!");
+        }
+
         Path target = new File(fileName).getAbsoluteFile().toPath();
         Path directory = target.getParent();
-        if (directory != null) {
+        // createDirectories fails before Java 20 if the directory is a symbolic link to a directory
+        if (directory != null && !Files.isDirectory(directory)) {
             Files.createDirectories(directory);
         }
 
@@ -522,7 +595,7 @@ public final class KeyStoreUtil {
      * Add a certificate to a copy of the default trust keystore. The shared default trust keystore is not changed,
      * see {@link #addCertificateToTrustKeystore(String, X509Certificate[], boolean)}.
      *
-     * @param alias the alias
+     * @param alias the alias; the index 0 is added to it, e.g. alias0
      * @param certificate the certificate
      * @return the new keystore which contains the default trusted certificates and the given certificate
      * @throws GeneralSecurityException In case of general security exception
@@ -537,7 +610,7 @@ public final class KeyStoreUtil {
      * Add a certificate chain to a copy of the default trust keystore. The shared default trust keystore is not changed,
      * see {@link #addCertificateToTrustKeystore(String, X509Certificate[], boolean)}.
      *
-     * @param alias the alias
+     * @param alias the alias; the index of the certificate is always added to it, e.g. alias0, alias1...
      * @param certificateChain the certificate chain
      * @return the new keystore which contains the default trusted certificates and the given certificate chain
      * @throws GeneralSecurityException In case of general security exception
@@ -559,7 +632,7 @@ public final class KeyStoreUtil {
      * (copy on write), so readers never see a keystore which is modified concurrently. Keystores which were returned before
      * are not changed. The JDK default <code>SSLContext</code> is not changed.</p>
      *
-     * @param alias the alias
+     * @param alias the alias; the index of the certificate is always added to it, e.g. alias0, alias1...
      * @param certificateChain the certificate chain
      * @param global true to add the certificates to the shared default trust keystore (JVM wide)
      * @return the keystore which contains the default trusted certificates and the given certificate chain
@@ -588,17 +661,23 @@ public final class KeyStoreUtil {
      * Add a certificate chain to the keystore
      *
      * @param keyStore the key store
-     * @param inputAlias the alias
+     * @param inputAlias the alias; the index of the certificate is always added to it, e.g. alias0, alias1...
      * @param certificateChain the certificate chain
      * @return the keystore
      * @throws GeneralSecurityException In case of general security exception
      * @throws IOException In case of not accessable trust keystore
      */
-    public synchronized KeyStore addCertificateToKeystore(KeyStore keyStore, String inputAlias, X509Certificate[] certificateChain) throws GeneralSecurityException, IOException {
+    public KeyStore addCertificateToKeystore(KeyStore keyStore, String inputAlias, X509Certificate[] certificateChain) throws GeneralSecurityException, IOException {
         if (keyStore != null && certificateChain != null) {
             String alias = inputAlias;
             if (alias == null) {
                 alias = "";
+            }
+
+            for (X509Certificate certificate : certificateChain) {
+                if (certificate == null) {
+                    throw new GeneralSecurityException("Invalid certificate (null)!");
+                }
             }
 
             // get certificate
@@ -607,14 +686,17 @@ public final class KeyStoreUtil {
                 list.addAll(CertificateUtilFactory.getInstance().getFilter().filterValid(Arrays.asList(certificateChain)));
                 list.addAll(CertificateUtilFactory.getInstance().getFilter().filterNotYedValid(Arrays.asList(certificateChain)));
                 for (X509Certificate expiredCertificate : CertificateUtilFactory.getInstance().getFilter().filterExpired(Arrays.asList(certificateChain))) {
-                    LOG.warn("Expired certificate [{}] (expired {}) is not added to the key store (alias {}).", expiredCertificate.getSubjectX500Principal(), expiredCertificate.getNotAfter(), alias);
+                    LOG.warn("Expired certificate [{}] (expired {}) is not added to the key store (alias {}).", expiredCertificate.getSubjectX500Principal().getName().replaceAll("[\\r\\n]+", " "), expiredCertificate.getNotAfter(), alias);
                 }
 
-                for (int i = 0; i < list.size(); i++) {
-                    // add the key manager store in the store; an existing entry with a different certificate is not overwritten
-                    keyStore.setCertificateEntry(getFreeAlias(keyStore, alias + i, list.get(i)), list.get(i));
-                    if (LOG.isDebugEnabled()) {
-                        PKIUtil.getInstance().processCertificate(LOG::debug, "Add certificate to key store:", list.get(i));
+                // only this key store is locked, other key stores can be changed at the same time
+                synchronized (keyStore) {
+                    for (int i = 0; i < list.size(); i++) {
+                        // add the key manager store in the store; an existing entry with a different certificate is not overwritten
+                        keyStore.setCertificateEntry(getFreeAlias(keyStore, alias + i, list.get(i)), list.get(i));
+                        if (LOG.isDebugEnabled()) {
+                            PKIUtil.getInstance().processCertificate(LOG::debug, "Add certificate to key store:", list.get(i));
+                        }
                     }
                 }
             }

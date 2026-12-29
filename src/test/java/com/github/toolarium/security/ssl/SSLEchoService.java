@@ -6,6 +6,7 @@
 package com.github.toolarium.security.ssl;
 
 import com.github.toolarium.security.keystore.ISecurityManagerProvider;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.security.GeneralSecurityException;
 import java.util.List;
@@ -23,8 +24,9 @@ public class SSLEchoService extends AbstractHttpsService implements Runnable {
      * Constructor for SSLEchoService
      * 
      * @throws GeneralSecurityException General security exception
+     * @throws IOException In case the port can not be bound
      */
-    public SSLEchoService() throws GeneralSecurityException {
+    public SSLEchoService() throws GeneralSecurityException, IOException {
         super(null, 8888, null);
     }
 
@@ -33,10 +35,11 @@ public class SSLEchoService extends AbstractHttpsService implements Runnable {
      * Constructor for SSLEchoService
      * 
      * @param securityManagerProvider the certificate manager provider
-     * @param port the port
+     * @param port the port or 0 to use a free port
      * @throws GeneralSecurityException General security exception
+     * @throws IOException In case the port can not be bound
      */
-    public SSLEchoService(ISecurityManagerProvider securityManagerProvider, int port) throws GeneralSecurityException {
+    public SSLEchoService(ISecurityManagerProvider securityManagerProvider, int port) throws GeneralSecurityException, IOException {
         super(securityManagerProvider, port, null);
     }
 
@@ -45,11 +48,12 @@ public class SSLEchoService extends AbstractHttpsService implements Runnable {
      * Constructor for SSLEchoService
      * 
      * @param securityManagerProvider the certificate manager provider
-     * @param port the port
+     * @param port the port or 0 to use a free port
      * @param encoding the encoding
      * @throws GeneralSecurityException General security exception
+     * @throws IOException In case the port can not be bound
      */
-    public SSLEchoService(ISecurityManagerProvider securityManagerProvider, int port, Charset encoding) throws GeneralSecurityException {
+    public SSLEchoService(ISecurityManagerProvider securityManagerProvider, int port, Charset encoding) throws GeneralSecurityException, IOException {
         super(securityManagerProvider, port, encoding);
     }
     

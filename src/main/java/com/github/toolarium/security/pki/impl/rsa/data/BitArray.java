@@ -49,7 +49,7 @@ public class BitArray {
         }
         
         this.length = length;
-        repn = new byte[(length + BITS_PER_UNIT - 1) / BITS_PER_UNIT]; 
+        repn = new byte[getNumberOfBytes(length)]; 
     }
 
 
@@ -67,13 +67,13 @@ public class BitArray {
             throw new IllegalArgumentException("Negative length for BitArray");
         }
         
-        if (a.length * BITS_PER_UNIT < length) {
+        if ((long) a.length * BITS_PER_UNIT < length) {
             throw new IllegalArgumentException("Byte array too short to represent bit array of given length");
         }
         
         this.length = length;
-        int repLength = ((length + BITS_PER_UNIT - 1) / BITS_PER_UNIT);
-        int unusedBits = repLength * BITS_PER_UNIT - length;
+        int repLength = getNumberOfBytes(length);
+        int unusedBits = (int) ((long) repLength * BITS_PER_UNIT - length);
         byte bitMask = (byte) (0xFF << unusedBits);
 
         /*
@@ -301,5 +301,16 @@ public class BitArray {
     private static int position(int idx) {
         // bits big-endian in each unit
         return 1 << (BITS_PER_UNIT - 1 - (idx % BITS_PER_UNIT));
+    }
+
+
+    /**
+     * Get the number of bytes for the given number of bits.
+     *
+     * @param length the number of bits
+     * @return the number of bytes
+     */
+    private static int getNumberOfBytes(int length) {
+        return (int) (((long) length + BITS_PER_UNIT - 1) / BITS_PER_UNIT);
     }
 }

@@ -48,7 +48,8 @@ dependencies {
 byte[] digest = CryptoHashUtil.getInstance().sha256("content".getBytes());
 byte[] digest = CryptoHashUtil.getInstance().sha512("content".getBytes());
 byte[] digest = CryptoHashUtil.getInstance().createHash(/*provider*/null, "SHA-256", "content".getBytes());
-byte[] hmac   = CryptoHashUtil.getInstance().createHashWithKey(/*provider*/null, keyBytes, "content".getBytes());   // HmacSHA256
+byte[] hmac   = CryptoHashUtil.getInstance().createHmac(/*provider*/null, keyBytes, "content".getBytes());          // HmacSHA256, 32 raw bytes
+byte[] hex    = CryptoHashUtil.getInstance().createHashWithKey(/*provider*/null, keyBytes, "content".getBytes());   // the same HMAC as hex text (64 characters)
 ```
 
 #### URL-safe hash IDs (YouTube-style short IDs from numbers)
@@ -64,13 +65,13 @@ long[] decoded = hashId.decrypt(encoded);      // [1, 2, 3]
 #### Generate a self-signed certificate
 ```java
 CertificateStore certificateStore = CertificateUtilFactory.getInstance().getGenerator()
-    .createCreateCertificate("MyCertificate");   // RSA-2048, valid 3 years, localhost SAN, end-entity (no CA)
+    .createCreateCertificate("MyCertificate");   // RSA-2048, valid 1 year, localhost SAN, end-entity (no CA)
 
 // or with full control
 CertificateStore certificateStore = CertificateUtilFactory.getInstance().getGenerator()
     .createCreateCertificate(
         PKIUtil.getInstance().generateKeyPair("RSA", 2048),
-        "CN=MyCertificate", "localhost", new Date(), 2 * 365);
+        "MyCertificate", "localhost", new Date(), 2 * 365);   // the common name only, without "CN="
 
 // persist: passwords are always char[], zeroed by the library after use.
 // Files are created with owner-only permissions on POSIX systems.
@@ -100,6 +101,7 @@ CertificateStore server = generator.createCreateCertificate(
 A CA certificate has no host name and can not be used as server certificate.
 The parent of a new certificate must be a CA certificate; `CertificateUtilFactory.getInstance().getGenerator(true)` also accepts a parent which is no CA (behaviour of version 1.1.8 and older).
 Without a host name (`alternativeDn` null) the certificate gets the dn and `localhost` as subject alternative names, otherwise only the given host name.
+The host name can also be an IPv4 or IPv6 address (e.g. `192.168.1.10`); it is then written as IP address subject alternative name.
 
 #### Verify a certificate chain
 ```java
@@ -116,8 +118,9 @@ verifier.verifyCertificateChain(LOG::debug, certificateChain);
 ```
 The issuer name of each certificate must be the subject name of the next certificate in the chain.
 By default the chain validation is strict: expired or not yet valid certificates, issuers which are no CA, a violated path length, unknown critical extensions and name constraints are rejected.
+It also rejects weak signature algorithms and keys by the rules of the Java installation (`jdk.certpath.disabledAlgorithms`, e.g. MD5); the exception message and the consumer contain all weak certificates.
 Without trusted certificates the root certificate is only verified with its own signature.
-`setStrictChainValidation(false)` verifies the signatures only.
+`setStrictChainValidation(false)` verifies the signatures only; with enabled revocation checking, the JDK still validates the chain, e.g. the validity dates.
 `getVerifier()` and `createVerifier(...)` return a new verifier on every call.
 
 #### Convert PEM / DER strings to key and certificate objects
@@ -134,7 +137,7 @@ PublicKey  pub  = KeyConverterFactory.getInstance().getConverter("RSA").getPubli
 String pemPriv  = KeyConverterFactory.getInstance().getConverter("EC").formatPrivateKey(keyPair.getPrivate());
 ```
 Keys are written with the standard PEM headers `-----BEGIN PRIVATE KEY-----` and `-----BEGIN PUBLIC KEY-----`.
-Reading accepts the standard headers, the old type specific headers (e.g. `-----BEGIN RSA PRIVATE KEY-----`) and RSA keys in PKCS#1 format.
+Reading accepts the standard headers, the old type specific headers (e.g. `-----BEGIN RSA PRIVATE KEY-----`), RSA keys in PKCS#1 format and EC private keys in SEC1 format (OpenSSL).
 Version 1.1.8 and older can only read the old headers; see [System properties](#system-properties).
 
 #### Create a self-signed certificate and use it for a service and client
@@ -166,26 +169,30 @@ trustManager.setRevocationEnabled(true);
 ```
 The host name is checked against the subject alternative names first (wildcards like `*.example.com` are supported).
 An IP address only matches an IP address subject alternative name.
-Without a configured host name the host name of the connection (SSLSocket / SSLEngine) is checked; if it is not known, the host name check is skipped and a warning is logged.
+Without a configured host name the host name of the connection (SSLSocket / SSLEngine) is checked, or its IP address if the name is not known; without a connection the host name check is skipped and a warning is logged.
 The host name is only checked for server certificates, not for client certificates.
-While the verification is switched off (`setVerifyCertificate(false)`) every certificate is accepted, but none is added to the trusted certificates.
+To accept only certain server certificates (pinning), override `trustServerCertificate`: if it returns `false`, the connection is rejected. Unknown certificates are always rejected.
+While the verification is switched off (`setVerifyCertificate(false)`), server certificates are accepted without check and not added to the trusted certificates. Client certificates are still verified, and the algorithm rules of the connection still apply.
 
 #### Analyze a certificate chain
 ```java
 ICertificateChainAnalyzer analyzer = CertificateUtilFactory.getInstance().geChainAnalyzer();
 
-// build the chain of a key from a set of certificates (leaf first)
+// build the chain of a key from a set of certificates (root first, the certificate of the key last)
 List<X509Certificate> chain = analyzer.buildChainFor(keyPair.getPublic(), certificates);
+boolean selfSigned = analyzer.isSelfSigned(chain.get(0));
 
-// order a chain root first, find the issuer, check self-signed
-List<X509Certificate> rootFirst = analyzer.toRootFirst(chain);
-X509Certificate issuer = analyzer.getIssuer(chain.get(0), certificates);
-boolean selfSigned = analyzer.isSelfSigned(rootFirst.get(0));
+// find the issuer of a certificate
+X509Certificate leaf = chain.get(chain.size() - 1);
+X509Certificate issuer = analyzer.getIssuer(leaf, certificates);
+
+// order an existing chain (e.g. leaf first) root first
+List<X509Certificate> rootFirst = analyzer.toRootFirst(Arrays.asList(certificateChain));
 ```
 
 #### Read, format and filter certificates
 ```java
-// read certificates from a PEM / PKCS#7 file or string
+// read certificates from a PEM / PKCS#7 file or string; text outside of the PEM blocks is ignored
 X509Certificate[] certificates = CertificateUtilFactory.getInstance().getConverter().getX509Certificates(new File("certificate.crt"));
 
 // format certificates as PEM
@@ -220,10 +227,12 @@ KeyStore defaultTrustStore = KeyStoreUtil.getInstance().getDefaultTrustKeyStore(
 // a read only view of any loaded keystore: changes throw a KeyStoreException
 KeyStore readOnly = new ReadOnlyKeyStore(ks);
 
-// add a certificate to a copy of the default trust keystore (the shared one is not changed)
+// add a certificate to a copy of the default trust keystore (the shared one is not changed);
+// the index is always added to the alias: the entry is "myalias0"
 KeyStore trustStore = KeyStoreUtil.getInstance().addCertificateToTrustKeystore("myalias", certificate);
 ```
 An existing keystore which can not be read (e.g. wrong password) is not overwritten.
+`KeyStoreUtil.createKeyStore(fileName, password)` never overwrites an existing file: it logs a warning and returns the existing key store.
 Keystores are written atomically and are only readable by the owner on POSIX systems.
 
 
@@ -243,10 +252,19 @@ ISecurityManagerProvider provider = SecurityManagerProviderFactory.getInstance()
 ISecurityManagerProvider provider = SecurityManagerProviderFactory.getInstance()
     .getSecurityManagerProvider("myalias", "changeit".toCharArray());
 
+// or keep the key in a PKCS#12 file: an existing key with this alias is reused, otherwise a new key and certificate
+// (valid 1 year) are created and saved. An expired certificate is still used and a warning is logged, but it is not in
+// the trust store of the provider: delete the entry in time to get a new one
+ISecurityManagerProvider fileProvider = SecurityManagerProviderFactory.getInstance()
+    .getSecurityManagerProvider("server.p12", null, "changeit".toCharArray(), "myalias");
+
 // server
 SSLContext sslContext = SSLContextFactory.getInstance().createSslContext(provider);
 SSLServerSocket serverSocket = SSLUtil.getInstance()
-    .getSSLServerSocket(sslContext, port, /*needClientAuth*/true, LOG::debug);
+    .getSSLServerSocket(sslContext, port, /*propagateHostName*/false, LOG::debug);
+
+// optional: mutual TLS, only accept clients with a trusted certificate
+serverSocket.setNeedClientAuth(true);
 
 // client
 SSLContext sslContext = SSLContextFactory.getInstance().createSslContext(provider);
@@ -255,6 +273,7 @@ SSLContext sslContext = SSLContextFactory.getInstance().createSslContext(provide
 #### Restrict cipher suites
 ```java
 // Specify an explicit allow-list; unsupported suites are logged and skipped.
+// If none of them is supported, a warning is logged and the recommended cipher suites are used.
 // Every engine and socket created from the context only enables these suites and the protocols TLSv1.2 / TLSv1.3.
 // Without cipher suites the JVM default cipher suites and protocols are used.
 SSLContext ctx = SSLContextFactory.getInstance().createSslContext(provider,
@@ -279,6 +298,12 @@ ISecuredSecretValue password = SecuredValueFactory.getInstance()
 ISecurityManagerProvider provider = SecurityManagerProviderFactory.getInstance()
     .getSecurityManagerProvider(trustKeyStoreFile, keyStoreFile, password);
 ```
+The password is used for both files. If the trust store can not be read with it, it is used without integrity check and a
+warning is logged. The certificates of an encrypted PKCS#12 file can not be read without its password: then the trust
+store is empty and no server is trusted. If the files have different passwords, use
+`getSecurityManagerProvider(IKeyStoreConfiguration, IKeyStoreConfiguration)`.
+If the key store contains several keys, set the alias of the key to use in its configuration. If there is no key with this
+alias, a warning is logged and all keys are used.
 
 
 ### Signing
@@ -318,6 +343,7 @@ String signedJson = JsonSignatureUtil.getInstance()
 boolean valid = JsonSignatureUtil.getInstance()
     .verify("BC", "SHA256withECDSA", publicKey, signedJson);
 ```
+The signed JSON must not be formatted again: `verify` only accepts it exactly as `sign` returned it.
 
 #### Challenge / response
 ```java
@@ -325,11 +351,14 @@ KeyPair keyPair = PKIUtil.getInstance().generateKeyPair(null, "RSA", 2048);
 
 byte[] challenge = ChallengeResponseUtil.getInstance().getChallenge(128);
 byte[] response  = ChallengeResponseUtil.getInstance()
-    .generateResponse(null, "RSA", keyPair.getPrivate(), challenge);
+    .generateResponse(null, "SHA256withRSA", keyPair.getPrivate(), challenge);
 
 boolean ok = ChallengeResponseUtil.getInstance()
-    .checkResponse(null, "RSA", keyPair.getPublic(), challenge, response);
+    .checkResponse(null, "SHA256withRSA", keyPair.getPublic(), challenge, response);
 ```
+Use a key pair only for challenge/response and for nothing else: the other side chooses the challenge, so with a shared
+key it could get a valid signature for other content. A challenge with readable text (e.g. a JWT) of at least 16 bytes
+is rejected with a `GeneralSecurityException`, but other data can not be detected.
 
 
 ### Encryption
@@ -357,10 +386,10 @@ SecretKey key = CryptionSymmetric.getInstance().generateKey();
 byte[] encrypted = CryptionSymmetric.getInstance().encrypt(key, data);
 byte[] decrypted = CryptionSymmetric.getInstance().decrypt(key, encrypted);
 
-// passphrase: the key is derived with PBKDF2 and a new salt for every encryption
+// passphrase: the key is derived with PBKDF2 and a new salt for every encryption; an empty passphrase is rejected
 byte[] encryptedWithPassphrase = CryptionSymmetric.getInstance().encrypt("my-passphrase".toCharArray(), data);
 
-// other settings; data with more PBKDF2 iterations than maxIterations (default 200 000) is rejected when decrypting
+// other settings; data with more PBKDF2 iterations than maxIterations (default 1 200 000) is rejected when decrypting
 CryptionSymmetric cryption = CryptionSymmetric.builder()
     .iterations(300_000)
     .maxIterations(300_000)
@@ -384,8 +413,34 @@ try (CryptionOutputStream out = CryptionSymmetric.getInstance().createOutputStre
 }
 ```
 The stream must be closed: the last part of the content is written on `close()`.
+
+If the content can't be written completely, e.g. because reading its source fails, call `abort()`. Otherwise the
+automatic `close()` completes the encryption, and the incomplete content can be decrypted without an error:
+```java
+try (CryptionOutputStream out = CryptionSymmetric.getInstance().createOutputStream(fileOutputStream, key)) {
+    try {
+        int length;
+        while ((length = source.read(buffer)) >= 0) {
+            out.write(buffer, 0, length);
+        }
+    } catch (IOException | RuntimeException e) {
+        try {
+            out.abort();   // decrypting the incomplete data fails
+        } catch (IOException abortException) {
+            e.addSuppressed(abortException);
+        }
+        throw e;
+    }
+}
+```
+Delete the incomplete target after an exception.
+
 The streams and the `encrypt` / `decrypt` methods use the same format: data encrypted with one can be decrypted with the other.
-The settings are stored in the encrypted data, every instance can decrypt it.
+The settings are stored in the encrypted data, every instance can decrypt it. Exception: data with more PBKDF2 iterations than
+the `maxIterations` of the decrypting instance (default 1 200 000) is rejected, so set it there as well.
+The `encrypt` / `decrypt` methods for byte arrays need about three times the size of the content as memory: use the streams for large content.
+RSA encryption does not prove who encrypted the content, everybody with the public key can do it: sign the content if the sender must be known.
+If `CryptionInputStream` can not be created, e.g. because of a wrong key, close the given input stream yourself.
 Modified data is detected and rejected.
 
 
@@ -409,9 +464,16 @@ Cipher cipher     = CryptionUtil.getInstance().getCipher("AES/GCM/NoPadding");
 Long   check10 = Modulo10.getInstance().createCheckDigit("12345678");
 String check11 = Modulo11.getInstance().createCheckDigit("12345678");
 
-boolean valid10 = Modulo10.getInstance().validate("123456784");
-boolean valid11 = Modulo11.getInstance().validate("123456782");
+boolean valid10 = Modulo10.getInstance().validate("123456782");
+boolean valid11 = Modulo11.getInstance().validate("123456786");
 ```
+The modulo 11 check digit protects numbers with up to 10 digits: in longer numbers an error at the positions 11, 22, 33, ... is not detected.
+
+## Thread safety
+
+The instances of `getInstance()`, a built `CryptionSymmetric` / `CryptionAsymmetric` and `HashId` can be shared between threads.
+Builders, `KeyStoreConfiguration`, `CryptionInputStream` and `CryptionOutputStream` can't: use them in one thread only.
+
 
 
 ## System properties
@@ -434,6 +496,7 @@ java -cp build/libs/toolarium-security-1.2.0.jar com.github.toolarium.security.t
 ```
 Java Security Tester: 2025-01-01T16:18:00.444187700Z
 > Strong encryption is enabled.
+> Secure random: read random data, this can take a while if the system has not enough entropy...
 > Secure random, java.security.egd = null took 0.0169983 seconds and used the Windows-PRNG algorithm.
 ```
 
@@ -441,5 +504,6 @@ Java Security Tester: 2025-01-01T16:18:00.444187700Z
 ```
 Java Security Tester: 2025-01-01T16:21:26.753315246Z
 > Strong encryption is enabled.
+> Secure random: read random data, this can take a while if the system has not enough entropy...
 > Secure random, java.security.egd = null took 0.003593073 seconds and used the NativePRNGBlocking algorithm.
 ```

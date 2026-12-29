@@ -26,7 +26,7 @@ public interface ICertificateVerifier {
      *
      * @param consumer the consumer
      * @param certs the certificate chain to verify
-     * @throws GeneralSecurityException in case of error
+     * @throws GeneralSecurityException in case of error or if the certificate chain is null or empty
      */
     void verifyCertificateChain(Consumer<String> consumer, X509Certificate[] certs) throws GeneralSecurityException;
 

@@ -5,11 +5,9 @@
  */
 package com.github.toolarium.security.pki;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.github.toolarium.security.pki.impl.rsa.der.DERInputStream;
-import com.github.toolarium.security.pki.impl.rsa.der.DERValue;
 import java.io.IOException;
 import org.junit.jupiter.api.Test;
 
@@ -47,25 +45,18 @@ public class DERNestedIndefiniteLengthTest {
 
 
     /**
-     * SEQUENCE { SEQUENCE (indefinite length) { INTEGER 7 }, INTEGER 9 }: the nested element is the first one, it must
-     * be read correctly or be rejected, but the following INTEGER 9 must not get lost.
+     * SEQUENCE { SEQUENCE (indefinite length) { INTEGER 7 }, INTEGER 9 }: the nested element is the first one, it is
+     * rejected, otherwise the following INTEGER 9 would get lost.
      */
     @Test
     public void testFirstNestedIndefiniteLengthSequence() {
         byte[] data = {
             0x30, 0x0A,                                      // SEQUENCE, 10 bytes
             0x30, (byte) 0x80, 0x02, 0x01, 0x07, 0x00, 0x00, //   SEQUENCE (indefinite) { INTEGER 7 } end-of-contents
-            0x02, 0x01, 0x09                                 //   INTEGER 9
+            0x02, 0x01, 0x09,                                //   INTEGER 9
+            0x05, 0x00                                       // NULL: with data after the sequence it is read from an own stream
         };
 
-        DERValue[] values;
-        try {
-            values = new DERInputStream(data).getSequence(2);
-        } catch (IOException e) {
-            // rejected: fine
-            return;
-        }
-
-        assertEquals(2, values.length);
+        assertThrows(IOException.class, () -> new DERInputStream(data).getSequence(2));
     }
 }

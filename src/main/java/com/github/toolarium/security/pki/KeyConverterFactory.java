@@ -5,6 +5,7 @@
  */
 package com.github.toolarium.security.pki;
 
+import com.github.toolarium.security.certificate.ICertificateConverter;
 import com.github.toolarium.security.certificate.impl.CertificateConverter;
 import com.github.toolarium.security.pki.impl.DSAKeyConverter;
 import com.github.toolarium.security.pki.impl.ECKeyConverter;
@@ -53,7 +54,8 @@ public final class KeyConverterFactory {
      * Get the converter
      *
      * @param privateKey the private key
-     * @return the converter
+     * @return the converter or null if the key is null
+     * @throws IllegalArgumentException if the key algorithm is not supported
      */
     public IKeyConverter getConverter(PrivateKey privateKey) {
         if (privateKey == null) {
@@ -68,7 +70,8 @@ public final class KeyConverterFactory {
      * Get the converter
      *
      * @param publicKey the public key
-     * @return the converter
+     * @return the converter or null if the key is null
+     * @throws IllegalArgumentException if the key algorithm is not supported
      */
     public IKeyConverter getConverter(PublicKey publicKey) {
         if (publicKey == null) {
@@ -84,7 +87,7 @@ public final class KeyConverterFactory {
      *
      * @return the certificate converter
      */
-    public CertificateConverter getConverter() {
+    public ICertificateConverter getConverter() {
         return new CertificateConverter();
     }
 
@@ -94,8 +97,13 @@ public final class KeyConverterFactory {
      *
      * @param type the type
      * @return the converter
+     * @throws IllegalArgumentException if the type is null
      */
     public IKeyConverter getConverter(Types type) {
+        if (type == null) {
+            throw new IllegalArgumentException("Unsupported key algorithm: null");
+        }
+
         return getConverter(type.name());
     }
 

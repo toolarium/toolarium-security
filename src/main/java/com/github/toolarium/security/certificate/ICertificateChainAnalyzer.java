@@ -21,33 +21,33 @@ import javax.security.auth.x500.X500Principal;
 public interface ICertificateChainAnalyzer {
     
     /**
-     * Build chain for
+     * Build the certificate chain of a key pair
      *
      * @param keypair the key pair
-     * @param certs the certificates
-     * @return the certificates
+     * @param certs the certificates, in any order
+     * @return the read-only chain: the self-signed root certificate first, the certificate of the key last
      */
     List<X509Certificate> buildChainFor(KeyPair keypair, Collection<X509Certificate> certs);
 
 
     /**
-     * Build chain for 
+     * Build the certificate chain of a public key. If there are several chains, the shortest one is returned.
      *
      * @param key the public key
-     * @param certs the certificates
-     * @return the certificates
-     * @throws IllegalArgumentException if the chain is null or empty
+     * @param certs the certificates, in any order
+     * @return the read-only chain: the self-signed root certificate first, the certificate of the key last
+     * @throws IllegalArgumentException if there is no certificate for the key or no chain to a self-signed root certificate
      * @throws IllegalStateException In case of a validation error
      */
     List<X509Certificate> buildChainFor(PublicKey key, Collection<X509Certificate> certs) throws IllegalArgumentException, IllegalStateException;
     
     
     /**
-     * Get certificate for
+     * Get the certificate of a public key. If there are several, a currently valid one is preferred.
      *
      * @param publicKey the public key
      * @param certs the certificates
-     * @return the corresponding certificate
+     * @return the corresponding certificate or null
      */
     X509Certificate getCertificateFor(PublicKey publicKey, Collection<X509Certificate> certs);
     
@@ -86,7 +86,7 @@ public interface ICertificateChainAnalyzer {
      *
      * @param chain the chain
      * @return the principal
-     * @throws IllegalArgumentException if the chain is null or empty
+     * @throws IllegalArgumentException if the chain is null or empty, or contains null
      */
     X500Principal[] getPrincipals(List<X509Certificate> chain);
 
@@ -96,7 +96,7 @@ public interface ICertificateChainAnalyzer {
      *
      * @param chain a chain with the certificates in order (either leading away from root or leading towards root)
      * @return a read-only chain leading away from the root certificate
-     * @throws IllegalArgumentException if the chain is null or empty
+     * @throws IllegalArgumentException if the chain is null or empty, or contains null
      */
     List<X509Certificate> normaliseChain(List<X509Certificate> chain);
 
@@ -106,7 +106,7 @@ public interface ICertificateChainAnalyzer {
      *
      * @param chain a chain with the certificates in order (either leading away from root or leading towards root)
      * @return a read-only chain leading away from the root certificate
-     * @throws IllegalArgumentException if the chain is null or empty
+     * @throws IllegalArgumentException if the chain is null or empty, or contains null
      */
     List<X509Certificate> toRootFirst(List<X509Certificate> chain);
 }

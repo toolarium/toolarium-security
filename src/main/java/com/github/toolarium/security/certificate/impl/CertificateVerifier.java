@@ -10,6 +10,9 @@ import com.github.toolarium.security.pki.util.PKIUtil;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
+import java.security.Provider;
+import java.security.PublicKey;
+import java.security.Security;
 import java.security.cert.CertPath;
 import java.security.cert.CertPathValidator;
 import java.security.cert.CertPathValidatorException;
@@ -22,6 +25,9 @@ import java.security.cert.PKIXParameters;
 import java.security.cert.PKIXRevocationChecker;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
+import java.security.interfaces.DSAKey;
+import java.security.interfaces.ECKey;
+import java.security.interfaces.RSAKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -89,7 +95,8 @@ public class CertificateVerifier implements ICertificateVerifier {
 
 
     /**
-     * Set the trusted (root) certificates from all certificate entries of the given key store,
+     * Set the trusted (root) certificates from all entries of the given key store: the trusted certificates and also the own
+     * certificate of every private key entry (without its chain),
      * see {@link #setTrustedCertificates(Collection)}.
      *
      * @param trustKeyStore the key store with the trusted certificates, null to remove the trust list
@@ -131,6 +138,11 @@ public class CertificateVerifier implements ICertificateVerifier {
      * Self-signed certificates typically have no CRL endpoints, so enabling this
      * is only useful for certificates issued by a CA that publishes CRLs or supports OCSP.</p>
      *
+     * <p>The check calls the servers of the CA and blocks the caller until they answer or the timeout is reached. The JDK
+     * defines the timeouts with the system properties <code>com.sun.security.ocsp.timeout</code> and
+     * <code>com.sun.security.crl.timeout</code>. It validates the chain with the PKIX rules, e.g. the validity dates, also
+     * if the strict chain validation is disabled.</p>
+     *
      * @param revocationEnabled true to enable revocation checking
      */
     public void setRevocationEnabled(boolean revocationEnabled) {
@@ -153,7 +165,8 @@ public class CertificateVerifier implements ICertificateVerifier {
      *
      * <p>A revoked certificate is always rejected. The strict mode decides what happens if the revocation status
      * can not be determined (no OCSP responder / CRL distribution point, or not reachable): by default (false) the
-     * certificate is accepted and a warning is logged; in strict mode (true) the certificate is rejected.</p>
+     * certificate is accepted and a warning is logged; in strict mode (true) the certificate is rejected. The status of a
+     * root certificate, also of a single self-signed certificate, is not checked in both modes.</p>
      *
      * @param revocationStrict true to reject certificates with an unknown revocation status
      */
@@ -176,8 +189,12 @@ public class CertificateVerifier implements ICertificateVerifier {
      * Enable or disable the strict chain validation, enabled by default. Besides the signatures it verifies the
      * validity dates of every certificate in the chain and that every issuer is a CA (basic constraints) which is
      * allowed to sign certificates (key usage <code>keyCertSign</code>, if the key usage extension is present).
+     * At the end the signature algorithms and key lengths are checked with the rules of the java installation (security
+     * property <code>jdk.certpath.disabledAlgorithms</code>); the exception contains all weak certificates.
+     * Policy constraints are not enforced as long as the revocation checking is disabled.
      *
-     * @param strictChainValidation false to verify the signatures only (behaviour of version 1.1.8 and older)
+     * @param strictChainValidation false to verify the signatures only (behaviour of version 1.1.8 and older); if revocation
+     *        checking is enabled, it still validates the chain with the PKIX rules
      */
     public void setStrictChainValidation(boolean strictChainValidation) {
         this.strictChainValidation = strictChainValidation;
@@ -187,7 +204,7 @@ public class CertificateVerifier implements ICertificateVerifier {
     /**
      * Check if the strict chain validation is enabled.
      *
-     * @return true if the validity dates, basic constraints and key usage are verified
+     * @return true if the validity dates, basic constraints, key usage, signature algorithms and key lengths are verified
      */
     public boolean isStrictChainValidation() {
         return strictChainValidation;
@@ -205,8 +222,9 @@ public class CertificateVerifier implements ICertificateVerifier {
         final boolean isRevocationStrict = revocationStrict;
         final Set<X509Certificate> trusted = trustedCertificates;
 
+        // nothing can be verified: without an exception the caller would take it as a valid chain
         if (certs == null || certs.length == 0) {
-            return;
+            throw new CertificateException("Certificate chain is empty!");
         }
 
         for (int i = 0; i < certs.length; i++) {
@@ -233,9 +251,11 @@ public class CertificateVerifier implements ICertificateVerifier {
 
         if (isStrictChainValidation) {
             verifyChainConstraints(certs);
+            verifyAlgorithms(consumer, certs);
         }
 
         if (isRevocationEnabled) {
+            // at the end: it can block, so a chain which is rejected by the local checks causes no network access
             verifyRevocation(consumer, certs, isRevocationStrict);
         }
 
@@ -327,7 +347,7 @@ public class CertificateVerifier implements ICertificateVerifier {
     /**
      * Verify the validity dates of all certificates and that every issuer is a CA which is allowed to sign certificates.
      * The path length constraint of every issuer is verified, and certificates with an unsupported critical extension or
-     * an issuer with critical name constraints (not enforced here) are rejected. A self-signed root of version 1 (no extensions) is accepted as issuer, as the JDK PKIX validation does for trust anchors.
+     * an issuer with name constraints (critical or not, they are not enforced here) are rejected. A self-signed root of version 1 (no extensions) is accepted as issuer, as the JDK PKIX validation does for trust anchors.
      *
      * @param certs the certificate chain, the leaf first and the root last
      * @throws CertificateExpiredException if a certificate is expired
@@ -369,10 +389,9 @@ public class CertificateVerifier implements ICertificateVerifier {
                 }
             }
 
-            Set<String> criticalExtensions = cert.getCriticalExtensionOIDs();
-            if (criticalExtensions != null && criticalExtensions.contains(NAME_CONSTRAINTS_OID)) {
-                // name constraints are not enforced: fail closed
-                throw new CertificateException("Issuer certificate '" + subject + "' contains critical name constraints, which are not supported!");
+            if (cert.getExtensionValue(NAME_CONSTRAINTS_OID) != null) {
+                // name constraints (critical or not) are not enforced: fail closed
+                throw new CertificateException("Issuer certificate '" + subject + "' contains name constraints, which are not supported!");
             }
 
             boolean[] keyUsage = cert.getKeyUsage();
@@ -402,6 +421,94 @@ public class CertificateVerifier implements ICertificateVerifier {
             }
         }
         return count;
+    }
+
+
+    /**
+     * Verify the signature algorithms and keys of the chain with the rules of the java installation (security property
+     * <code>jdk.certpath.disabledAlgorithms</code>). Every certificate is checked on its own against its issuer, so all
+     * weak certificates are reported. The signature of the root in a chain with several certificates is not checked, because
+     * it does not protect anything; its key is checked as issuer key.
+     * If the algorithms of a certificate can not be checked for another reason, it is accepted and the consumer is informed.
+     *
+     * @param consumer the consumer or null
+     * @param certs the certificate chain, the leaf first and the root last
+     * @throws CertificateException if a signature algorithm or a key is not allowed
+     * @throws GeneralSecurityException if the check could not be executed
+     */
+    private void verifyAlgorithms(Consumer<String> consumer, X509Certificate[] certs) throws GeneralSecurityException {
+        CertPathValidator validator = createAlgorithmValidator();
+        CertificateFactory cf = CertificateFactory.getInstance("X.509");
+        List<String> weakCertificates = new ArrayList<>();
+        for (int i = 0; i < Math.max(1, certs.length - 1); i++) {
+            X509Certificate issuer = certs[Math.min(i + 1, certs.length - 1)];
+            // name and key instead of the certificate: otherwise the issuer is not found if the key identifiers do not match
+            TrustAnchor trustAnchor = new TrustAnchor(issuer.getSubjectX500Principal(), issuer.getPublicKey(), null);
+            try {
+                validator.validate(cf.generateCertPath(Collections.singletonList(certs[i])), createRevocationParameters(trustAnchor, null));
+            } catch (CertPathValidatorException e) {
+                if (e.getReason() == CertPathValidatorException.BasicReason.ALGORITHM_CONSTRAINED) {
+                    String info = "'" + certs[i].getSubjectX500Principal().getName() + "' (signature " + certs[i].getSigAlgName() + ", key " + getKeyInfo(certs[i].getPublicKey())
+                                  + ", issuer key " + getKeyInfo(issuer.getPublicKey()) + ")";
+                    weakCertificates.add(info);
+                    if (consumer != null) {
+                        consumer.accept("Weak signature algorithm or key: " + info);
+                    }
+                } else {
+                    // everything else is not part of this check, the certificate is accepted
+                    String message = "Could not check the algorithms of the certificate '" + certs[i].getSubjectX500Principal().getName() + "': " + e.getMessage();
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug(message);
+                    }
+                    if (consumer != null) {
+                        consumer.accept(message);
+                    }
+                }
+            }
+        }
+
+        if (!weakCertificates.isEmpty()) {
+            throw new CertificateException("Certificate chain contains weak signature algorithms or keys: " + String.join(", ", weakCertificates) + "!");
+        }
+    }
+
+
+    /**
+     * Create the validator to check the algorithms. The validator of the java installation is preferred: other providers,
+     * e.g. BouncyCastle, do not apply the security property <code>jdk.certpath.disabledAlgorithms</code>.
+     *
+     * @return the validator
+     * @throws GeneralSecurityException in case of error
+     */
+    private CertPathValidator createAlgorithmValidator() throws GeneralSecurityException {
+        Provider provider = Security.getProvider("SUN");
+        if (provider != null && provider.getService("CertPathValidator", "PKIX") != null) {
+            return CertPathValidator.getInstance("PKIX", provider);
+        }
+        return CertPathValidator.getInstance("PKIX");
+    }
+
+
+    /**
+     * Get the algorithm and the length of a public key.
+     *
+     * @param publicKey the public key
+     * @return the algorithm and, if known, the length in bits
+     */
+    private String getKeyInfo(PublicKey publicKey) {
+        int length = 0;
+        if (publicKey instanceof RSAKey) {
+            length = ((RSAKey) publicKey).getModulus().bitLength();
+        } else if (publicKey instanceof DSAKey && ((DSAKey) publicKey).getParams() != null) {
+            length = ((DSAKey) publicKey).getParams().getP().bitLength();
+        } else if (publicKey instanceof ECKey && ((ECKey) publicKey).getParams() != null) {
+            length = ((ECKey) publicKey).getParams().getOrder().bitLength();
+        }
+
+        if (length > 0) {
+            return publicKey.getAlgorithm() + " " + length + " bits";
+        }
+        return publicKey.getAlgorithm();
     }
 
 
@@ -437,57 +544,45 @@ public class CertificateVerifier implements ICertificateVerifier {
             return;
         }
 
-        PKIXParameters params = new PKIXParameters(Collections.singleton(trustAnchor));
         CertPathValidator validator = CertPathValidator.getInstance("PKIX");
-        PKIXRevocationChecker revocationChecker = (PKIXRevocationChecker) validator.getRevocationChecker();
+        CertificateFactory cf = CertificateFactory.getInstance("X.509");
+        CertPath certPath = cf.generateCertPath(Arrays.asList(Arrays.copyOf(certs, pathLength)));
+
         // PREFER_CRLS: check the CRL Distribution Points first, fallback to OCSP (Authority Information Access).
         // A revoked certificate always fails. If the status can not be determined (no OCSP / CRL endpoint or not
         // reachable), the certificate is accepted with a warning (soft fail), or rejected in strict mode.
         if (isRevocationStrict) {
+            PKIXRevocationChecker revocationChecker = (PKIXRevocationChecker) validator.getRevocationChecker();
             revocationChecker.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS));
+            validator.validate(certPath, createRevocationParameters(trustAnchor, revocationChecker));
         } else {
-            revocationChecker.setOptions(EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS, PKIXRevocationChecker.Option.SOFT_FAIL));
-        }
-
-        // disable the old built-in revocation mechanism (which requires a JVM-wide System.setProperty);
-        // revocation is handled by the explicitly added PKIXRevocationChecker instead.
-        params.setRevocationEnabled(false);
-        params.addCertPathChecker(revocationChecker);
-        CertificateFactory cf = CertificateFactory.getInstance("X.509");
-        CertPath certPath = cf.generateCertPath(Arrays.asList(Arrays.copyOf(certs, pathLength)));
-        if (!isRevocationStrict) {
             // validate the path without revocation first: such errors must not be accepted as unknown revocation status
-            PKIXParameters pathParams = new PKIXParameters(Collections.singleton(trustAnchor));
-            pathParams.setRevocationEnabled(false);
-            validator.validate(certPath, pathParams);
-        }
+            validator.validate(certPath, createRevocationParameters(trustAnchor, null));
 
-        try {
-            validator.validate(certPath, params);
-        } catch (CertPathValidatorException e) {
-            // the JDK soft fail only covers network errors; a certificate without any OCSP / CRL endpoint fails with
-            // an unspecific reason. In the default (not strict) mode only a revoked certificate is rejected.
-            if (isRevocationStrict || e.getReason() == CertPathValidatorException.BasicReason.REVOKED) {
-                throw e;
+            // The validation of the whole path ends at the first certificate with an unknown status, so a revoked certificate
+            // below it would not be detected. In this case every certificate is also checked on its own against its issuer.
+            boolean isStatusKnown = verifySoftFailRevocation(validator, certPath, trustAnchor);
+            if (!isStatusKnown && pathLength > 1) {
+                isStatusKnown = true;
+                for (int i = pathLength - 1; i >= 0; i--) {
+                    CertPath singlePath = cf.generateCertPath(Collections.singletonList(certs[i]));
+                    if (!verifySoftFailRevocation(validator, singlePath, new TrustAnchor(certs[i + 1], null))) {
+                        isStatusKnown = false;
+                    }
+                }
+
+                if (!isStatusKnown) {
+                    // the CRL of the leaf can be signed by the root (indirect CRL): this is only verifiable with the whole path
+                    verifySoftFailRevocation(validator, certPath, trustAnchor, PKIXRevocationChecker.Option.ONLY_END_ENTITY);
+                }
             }
 
-            LOG.warn("Certificate revocation status could not be determined, certificate accepted: {}", e.getMessage());
-            if (consumer != null) {
-                consumer.accept("Certificate revocation status could not be determined.");
+            if (!isStatusKnown) {
+                if (consumer != null) {
+                    consumer.accept("Certificate revocation status could not be determined.");
+                }
+                return;
             }
-            return;
-        }
-
-        List<CertPathValidatorException> softFailExceptions = revocationChecker.getSoftFailExceptions();
-        if (softFailExceptions != null && !softFailExceptions.isEmpty()) {
-            for (CertPathValidatorException e : softFailExceptions) {
-                LOG.warn("Certificate revocation status could not be determined, certificate accepted (soft fail): {}", e.getMessage());
-            }
-
-            if (consumer != null) {
-                consumer.accept("Certificate revocation status could not be determined (soft fail).");
-            }
-            return;
         }
 
         if (LOG.isDebugEnabled()) {
@@ -496,5 +591,66 @@ public class CertificateVerifier implements ICertificateVerifier {
         if (consumer != null) {
             consumer.accept("Certificate revocation check passed.");
         }
+    }
+
+
+    /**
+     * Verify the revocation status of a path in the default (not strict) mode: only a revoked certificate is rejected.
+     *
+     * @param validator the PKIX validator
+     * @param certPath the path to check
+     * @param trustAnchor the issuer of the path
+     * @param additionalOptions the additional options of the revocation checker
+     * @return true if the revocation status is known, false if it could not be determined
+     * @throws GeneralSecurityException if the certificate is revoked
+     */
+    private boolean verifySoftFailRevocation(CertPathValidator validator, CertPath certPath, TrustAnchor trustAnchor, PKIXRevocationChecker.Option... additionalOptions) throws GeneralSecurityException {
+        PKIXRevocationChecker revocationChecker = (PKIXRevocationChecker) validator.getRevocationChecker();
+        EnumSet<PKIXRevocationChecker.Option> options = EnumSet.of(PKIXRevocationChecker.Option.PREFER_CRLS, PKIXRevocationChecker.Option.SOFT_FAIL);
+        options.addAll(Arrays.asList(additionalOptions));
+        revocationChecker.setOptions(options);
+
+        try {
+            validator.validate(certPath, createRevocationParameters(trustAnchor, revocationChecker));
+        } catch (CertPathValidatorException e) {
+            // the JDK soft fail only covers network errors; a certificate without any OCSP / CRL endpoint fails with
+            // an unspecific reason. In the default (not strict) mode only a revoked certificate is rejected.
+            if (e.getReason() == CertPathValidatorException.BasicReason.REVOKED) {
+                throw e;
+            }
+
+            LOG.warn("Certificate revocation status could not be determined, certificate accepted: {}", e.getMessage());
+            return false;
+        }
+
+        List<CertPathValidatorException> softFailExceptions = revocationChecker.getSoftFailExceptions();
+        if (softFailExceptions == null || softFailExceptions.isEmpty()) {
+            return true;
+        }
+
+        for (CertPathValidatorException e : softFailExceptions) {
+            LOG.warn("Certificate revocation status could not be determined, certificate accepted (soft fail): {}", e.getMessage());
+        }
+        return false;
+    }
+
+
+    /**
+     * Create the parameters of a path validation.
+     *
+     * @param trustAnchor the trust anchor
+     * @param revocationChecker the revocation checker or null to validate the path without revocation
+     * @return the parameters
+     * @throws GeneralSecurityException in case of invalid parameters
+     */
+    private PKIXParameters createRevocationParameters(TrustAnchor trustAnchor, PKIXRevocationChecker revocationChecker) throws GeneralSecurityException {
+        PKIXParameters params = new PKIXParameters(Collections.singleton(trustAnchor));
+        // disable the old built-in revocation mechanism (which requires a JVM-wide System.setProperty);
+        // revocation is handled by the explicitly added PKIXRevocationChecker instead.
+        params.setRevocationEnabled(false);
+        if (revocationChecker != null) {
+            params.addCertPathChecker(revocationChecker);
+        }
+        return params;
     }
 }

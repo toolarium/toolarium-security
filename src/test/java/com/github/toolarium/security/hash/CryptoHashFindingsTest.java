@@ -39,7 +39,7 @@ public class CryptoHashFindingsTest {
         assertThrows(GeneralSecurityException.class, () -> CryptoHashUtil.getInstance().createHashWithKey(null, new byte[0], data));
         assertThrows(GeneralSecurityException.class, () -> CryptoHashUtil.getInstance().createHashWithKey(null, null, data));
 
-        // a valid key gives the hexadecimal HMAC-SHA256
+        // a valid key gives the hexadecimal HMAC-SHA256, its value is tested in CryptoHashUtilTest
         assertEquals(64, CryptoHashUtil.getInstance().createHashWithKey(null, new byte[] {1, 2, 3}, data).length);
     }
 }

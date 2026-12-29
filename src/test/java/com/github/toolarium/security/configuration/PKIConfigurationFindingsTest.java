@@ -5,14 +5,22 @@
  */
 package com.github.toolarium.security.configuration;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.toolarium.security.certificate.CertificateUtilFactory;
 import com.github.toolarium.security.pki.util.PKIUtil;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
+import java.security.KeyStore;
+import java.security.cert.X509Certificate;
 import java.util.Base64;
+import java.util.Date;
 import org.junit.jupiter.api.Test;
 
 
@@ -65,6 +73,34 @@ public class PKIConfigurationFindingsTest {
 
         assertNoKeyBody(body, () -> PKIConfigurationUtil.getInstance().getPublicKey("-----BEGIN PUBLIC KEY----\n" + body + "\n" + END_PUBLIC_KEY));
         assertNoKeyBody(body, () -> PKIConfigurationUtil.getInstance().getPublicKey("-----BEGIN PUBLIC KEY---- " + body + " " + END_PUBLIC_KEY));
+    }
+
+
+    /**
+     * An expired certificate is not added to the key store and this is logged as warning.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testExpiredCertificateIsLogged() throws Exception {
+        Date startDate = new Date(System.currentTimeMillis() - 100L * 24 * 60 * 60 * 1000);
+        X509Certificate certificate = CertificateUtilFactory.getInstance().getGenerator()
+                .createCACertificate(PKIUtil.getInstance().generateKeyPair("RSA", 2048), null, "Expired CA", startDate, 1).getCertificates()[0];
+        String pem = CertificateUtilFactory.getInstance().getConverter().formatPKCS7(certificate);
+
+        // the console appender of the test configuration writes to the current standard output
+        PrintStream standardOutput = System.out; // CHECKSTYLE IGNORE THIS LINE
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        KeyStore keyStore;
+        System.setOut(new PrintStream(output, true));
+        try {
+            keyStore = PKIConfigurationUtil.getInstance().getKeyStore("expired", pem);
+        } finally {
+            System.setOut(standardOutput);
+        }
+
+        assertEquals(0, keyStore.size());
+        assertTrue(output.toString().contains("Expired certificate [CN=Expired CA"), output.toString());
     }
 
 

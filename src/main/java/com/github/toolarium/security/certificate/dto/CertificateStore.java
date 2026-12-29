@@ -13,20 +13,20 @@ import com.github.toolarium.security.pki.KeyConverterFactory;
 import java.io.File;
 import java.io.IOException;
 import java.io.Serializable;
-import java.io.Writer;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
-import java.nio.file.attribute.PosixFileAttributeView;
-import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
@@ -34,9 +34,12 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.Set;
+import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 
 /**
@@ -54,6 +57,7 @@ import java.util.Set;
  */
 public class CertificateStore implements Serializable {
     private static final long serialVersionUID = 1176088618605044855L;
+    private static final Logger LOG = LoggerFactory.getLogger(CertificateStore.class);
     private final X509Certificate[] certificates; 
     private final KeyPair keypair;
 
@@ -187,6 +191,10 @@ public class CertificateStore implements Serializable {
      * @throws IOException In case of an I/O issue
      */
     public X509Certificate[] writeCertificate(String fileName) throws GeneralSecurityException, IOException {
+        if (certificates == null || certificates.length == 0) {
+            throw new GeneralSecurityException("There is no certificate to write!");
+        }
+
         write(prepareFilename(fileName, ".crt"), CertificateUtilFactory.getInstance().getConverter().formatPKCS7(certificates));
         return copy(certificates);
     }
@@ -253,28 +261,38 @@ public class CertificateStore implements Serializable {
             throw new IOException("Invalid file '" + fileName + "', a symbolic link is not allowed!");
         }
 
-        boolean isPosix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
-        boolean exists = Files.exists(path, LinkOption.NOFOLLOW_LINKS);
-        if (isPosix) {
-            // restrict the file permissions to owner-only before the content is written, so it is never readable by others
-            Set<PosixFilePermission> ownerOnly = EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-            if (exists) {
-                Files.getFileAttributeView(path, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).setPermissions(ownerOnly);
-            } else {
-                Files.createFile(path, PosixFilePermissions.asFileAttribute(ownerOnly));
-            }
-        } else {
-            // create the file and restrict the file permissions to owner-only before the content is written
-            if (!exists) {
-                Files.createFile(path);
-            }
-            restrictToOwner(path);
+        // the content is written into a temporary file in the same directory, which replaces the target at the end:
+        // an error while writing does not destroy an existing file. A temporary file is only accessible by the owner on
+        // POSIX file systems, otherwise it is restricted before the content is written.
+        Path target = path.toAbsolutePath();
+        if (target.getParent() != null && !Files.isDirectory(target.getParent())) {
+            Files.createDirectories(target.getParent());
         }
+        Path tempFile = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".tmp");
+        boolean moved = false;
+        try {
+            if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+                restrictToOwner(tempFile);
+            }
 
-        // the file exists now: open it without following a symbolic link (it could be replaced in the meantime)
-        try (Writer writer = Files.newBufferedWriter(path, Charset.defaultCharset(), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
-            writer.append(content);
-            writer.flush();
+            try (FileChannel channel = FileChannel.open(tempFile, StandardOpenOption.WRITE)) {
+                ByteBuffer buffer = ByteBuffer.wrap(content.getBytes(Charset.defaultCharset()));
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(true);
+            }
+
+            try {
+                Files.move(tempFile, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tempFile, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+            moved = true;
+        } finally {
+            if (!moved) {
+                Files.deleteIfExists(tempFile);
+            }
         }
     }
 
@@ -305,12 +323,91 @@ public class CertificateStore implements Serializable {
                                           .setPermissions(EnumSet.allOf(AclEntryPermission.class))
                                           .build();
             aclView.setAcl(Collections.singletonList(ownerEntry));
-        } catch (IOException | RuntimeException expected) {
+        } catch (IOException | RuntimeException e) {
             // best effort: the file permissions are already restricted as far as possible
+            LOG.warn("Could not restrict the access to the file [{}] to its owner: {}", path, e.getMessage());
         }
     }
     
     
+    /**
+     * @see java.lang.Object#hashCode()
+     */
+    @Override
+    public int hashCode() {
+        return 31 * Arrays.hashCode(certificates) + Objects.hash(getPublic(this), getPrivate(this));
+    }
+
+
+    /**
+     * @see java.lang.Object#equals(java.lang.Object)
+     */
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+
+        CertificateStore other = (CertificateStore) obj;
+        return Arrays.equals(certificates, other.certificates)
+               && Objects.equals(getPublic(this), getPublic(other)) && Objects.equals(getPrivate(this), getPrivate(other));
+    }
+
+
+    /**
+     * The text contains the names of the certificates, but no key.
+     *
+     * @see java.lang.Object#toString()
+     */
+    @Override
+    public String toString() {
+        StringBuilder result = new StringBuilder("CertificateStore [certificates=[");
+        if (certificates != null) {
+            for (int i = 0; i < certificates.length; i++) {
+                if (i > 0) {
+                    result.append(", ");
+                }
+                if (certificates[i] != null) {
+                    result.append(certificates[i].getSubjectX500Principal().getName());
+                }
+            }
+        }
+        return result.append("]]").toString();
+    }
+
+
+    /**
+     * Get the public key of a certificate store.
+     *
+     * @param store the certificate store
+     * @return the public key or null
+     */
+    private static PublicKey getPublic(CertificateStore store) {
+        if (store.keypair == null) {
+            return null;
+        }
+        return store.keypair.getPublic();
+    }
+
+
+    /**
+     * Get the private key of a certificate store.
+     *
+     * @param store the certificate store
+     * @return the private key or null
+     */
+    private static PrivateKey getPrivate(CertificateStore store) {
+        if (store.keypair == null) {
+            return null;
+        }
+        return store.keypair.getPrivate();
+    }
+
+
     /**
      * Prepare filename
      *

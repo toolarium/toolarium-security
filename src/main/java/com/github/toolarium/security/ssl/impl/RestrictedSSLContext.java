@@ -126,7 +126,8 @@ public class RestrictedSSLContext extends SSLContext {
          */
         @Override
         protected SSLEngine engineCreateSSLEngine() {
-            return restrict(delegate.createSSLEngine());
+            SSLEngine engine = delegate.createSSLEngine();
+            return restrict(engine, engine.getEnabledProtocols());
         }
 
 
@@ -135,21 +136,31 @@ public class RestrictedSSLContext extends SSLContext {
          */
         @Override
         protected SSLEngine engineCreateSSLEngine(String host, int port) {
-            return restrict(delegate.createSSLEngine(host, port));
+            // an engine with a peer host is usually used as client: respect the protocols which are enabled for clients,
+            // but as it can also be used as server, prefer the ones which are enabled for both
+            SSLEngine engine = delegate.createSSLEngine(host, port);
+            return restrict(engine, RestrictionSupport.selectCommonProtocols(delegate.getDefaultSSLParameters().getProtocols(), engine.getEnabledProtocols()));
         }
 
 
         /**
-         * Restrict the enabled cipher suites and protocols of the engine
+         * Restrict the enabled cipher suites and protocols of the engine.
          *
          * @param engine the engine
+         * @param enabledProtocols the enabled protocols to select from, if the protocols have to be set
          * @return the engine
          */
-        private SSLEngine restrict(SSLEngine engine) {
+        private SSLEngine restrict(SSLEngine engine, String[] enabledProtocols) {
             engine.setEnabledCipherSuites(cipherSuites.clone());
-            String[] protocols = RestrictionSupport.selectProtocols(engine.getSupportedProtocols());
-            if (protocols.length > 0) {
-                engine.setEnabledProtocols(protocols);
+
+            // A new engine is in server mode. As long as its protocols are not set, setUseClientMode(true) switches to the
+            // client protocols (jdk.tls.client.protocols); so they are only set if a protocol which is not allowed is enabled.
+            if (!RestrictionSupport.hasOnlyAllowedProtocols(engine.getEnabledProtocols())
+                || !RestrictionSupport.hasOnlyAllowedProtocols(delegate.getDefaultSSLParameters().getProtocols())) {
+                String[] protocols = RestrictionSupport.selectProtocols(enabledProtocols, engine.getSupportedProtocols());
+                if (protocols.length > 0) {
+                    engine.setEnabledProtocols(protocols);
+                }
             }
             return engine;
         }
@@ -181,7 +192,7 @@ public class RestrictedSSLContext extends SSLContext {
             // e.g. the java HttpClient applies the default parameters to its engines
             SSLParameters parameters = delegate.getDefaultSSLParameters();
             parameters.setCipherSuites(cipherSuites.clone());
-            String[] protocols = RestrictionSupport.selectProtocols(delegate.getSupportedSSLParameters().getProtocols());
+            String[] protocols = RestrictionSupport.selectProtocols(parameters.getProtocols(), delegate.getSupportedSSLParameters().getProtocols());
             if (protocols.length > 0) {
                 parameters.setProtocols(protocols);
             }

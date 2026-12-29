@@ -6,15 +6,21 @@
 package com.github.toolarium.security.keystore.impl;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.toolarium.security.certificate.CertificateUtilFactory;
+import com.github.toolarium.security.certificate.ICertificateGenerator;
+import com.github.toolarium.security.certificate.dto.CertificateStore;
 import com.github.toolarium.security.certificate.impl.CertificateVerifier;
+import com.github.toolarium.security.pki.util.PKIUtil;
+import java.security.KeyPair;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.Date;
 import org.junit.jupiter.api.Test;
 
 
@@ -83,6 +89,74 @@ public class ToolariumTrustManagerTest {
         ToolariumTrustManager trustManager = new ToolariumTrustManager();
         trustManager.addTrustedCertificate(cert);
         assertDoesNotThrow(() -> trustManager.checkServerTrusted(new X509Certificate[] {cert}, RSA));
+    }
+
+
+    /**
+     * A server may omit the root and the intermediate certificate: missing issuers are taken from the trusted certificates.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testServerOmitsTrustedIssuers() throws Exception {
+        ICertificateGenerator generator = CertificateUtilFactory.getInstance().getGenerator();
+        CertificateStore root = generator.createCACertificate("Trust Root CA", 10);
+        CertificateStore intermediate = generator.createCACertificate(PKIUtil.getInstance().generateKeyPair(RSA, 2048), root, "Trust Intermediate CA", new Date(), 5);
+        X509Certificate[] chain = generator.createCreateCertificate(PKIUtil.getInstance().generateKeyPair(RSA, 2048), intermediate, HOST, HOST, new Date(), 2).getCertificates();
+        assertEquals(3, chain.length);
+
+        ToolariumTrustManager trustManager = new ToolariumTrustManager(HOST);
+        for (X509Certificate certificate : chain) {
+            trustManager.addTrustedCertificate(certificate);
+        }
+        assertDoesNotThrow(() -> trustManager.checkServerTrusted(chain, RSA));
+        assertDoesNotThrow(() -> trustManager.checkServerTrusted(new X509Certificate[] {chain[0], chain[1]}, RSA));
+        assertDoesNotThrow(() -> trustManager.checkServerTrusted(new X509Certificate[] {chain[0]}, RSA));
+
+        // the server sends an intermediate certificate which is not trusted itself, but its root is
+        ToolariumTrustManager withoutIntermediate = new ToolariumTrustManager(HOST);
+        withoutIntermediate.addTrustedCertificate(chain[0]);
+        withoutIntermediate.addTrustedCertificate(chain[2]);
+        assertDoesNotThrow(() -> withoutIntermediate.checkServerTrusted(new X509Certificate[] {chain[0], chain[1]}, RSA));
+        assertDoesNotThrow(() -> withoutIntermediate.checkServerTrusted(chain, RSA));
+        // the intermediate certificate did not become trusted
+        assertThrows(CertificateException.class, () -> withoutIntermediate.checkServerTrusted(new X509Certificate[] {chain[0]}, RSA));
+
+        // the root is not trusted
+        ToolariumTrustManager withoutRoot = new ToolariumTrustManager(HOST);
+        withoutRoot.addTrustedCertificate(chain[0]);
+        withoutRoot.addTrustedCertificate(chain[1]);
+        assertThrows(CertificateException.class, () -> withoutRoot.checkServerTrusted(new X509Certificate[] {chain[0], chain[1]}, RSA));
+
+        // the server certificate is not trusted
+        ToolariumTrustManager onlyIssuers = new ToolariumTrustManager(HOST);
+        onlyIssuers.addTrustedCertificate(chain[1]);
+        onlyIssuers.addTrustedCertificate(chain[2]);
+        assertThrows(CertificateException.class, () -> onlyIssuers.checkServerTrusted(new X509Certificate[] {chain[0]}, RSA));
+    }
+
+
+    /**
+     * If several certificates of a renewed CA are trusted, the valid one is used for a missing issuer.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testRenewedTrustedIssuer() throws Exception {
+        ICertificateGenerator generator = CertificateUtilFactory.getInstance().getGenerator();
+        KeyPair rootKeyPair = PKIUtil.getInstance().generateKeyPair(RSA, 2048);
+        CertificateStore root = generator.createCACertificate(rootKeyPair, null, "Renewed Root CA", new Date(), 10);
+        X509Certificate server = generator.createCreateCertificate(PKIUtil.getInstance().generateKeyPair(RSA, 2048), root, HOST, HOST, new Date(), 2).getCertificates()[0];
+
+        ToolariumTrustManager trustManager = new ToolariumTrustManager(HOST);
+        trustManager.addTrustedCertificate(server);
+        trustManager.addTrustedCertificate(root.getCertificates()[0]);
+        // several expired certificates, so the test does not depend on the order of the trusted certificates
+        for (int i = 0; i < 8; i++) {
+            Date startDate = new Date(System.currentTimeMillis() - 100L * 24 * 60 * 60 * 1000);
+            trustManager.addTrustedCertificate(generator.createCACertificate(rootKeyPair, null, "Renewed Root CA", startDate, 1 + i).getCertificates()[0]);
+        }
+        assertDoesNotThrow(() -> trustManager.checkServerTrusted(new X509Certificate[] {server}, RSA));
     }
 
 

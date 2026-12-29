@@ -6,6 +6,7 @@
 package com.github.toolarium.security.hash;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -225,7 +226,7 @@ public class HashIdTest {
         if (LOG.isDebugEnabled()) {
             LOG.debug("Download URL: {}", downloadId);
         }
-        assertTrue(downloadId.length() > 64);
+        assertTrue(downloadId.length() > 20); // the random numbers can be small, only the hash and the timestamp have a known length
 
         // decode
         long[] result1 = hashId1.decrypt(downloadId);
@@ -239,7 +240,7 @@ public class HashIdTest {
 
         // validate
         assertEquals(hash, result1[0]);
-        assertTrue(new Date().after(new Date(result1[2])));
+        assertFalse(new Date().before(new Date(result1[2])));
         assertTrue(Modulo10.getInstance().validate("" + result1[0] + result1[1]));
     }
 

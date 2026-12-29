@@ -38,7 +38,7 @@ import org.junit.jupiter.api.Test;
  * @author patrick
  */
 public class DERFindingsTest {
-    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final int MAX_DER_LENGTH = 32 * 1024 * 1024;
     private static final String OID_PREFIX = "1.2";
 

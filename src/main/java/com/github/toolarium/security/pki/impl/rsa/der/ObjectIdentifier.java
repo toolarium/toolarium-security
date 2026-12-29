@@ -72,14 +72,15 @@ public class ObjectIdentifier implements Serializable {
      * Constructs an object ID from an array of integers. This is used to construct constant object IDs.
      * 
      * @param values the values
+     * @throws IllegalArgumentException if the values are null
      */
     public ObjectIdentifier(int[] values) {
-        try {
-            components = values.clone();
-            componentLen = values.length;
-        } catch (Exception e) {
-            // NOP
+        if (values == null) {
+            throw new IllegalArgumentException("X509.ObjectIdentifier() -- invalid components (null)");
         }
+
+        components = values.clone();
+        componentLen = values.length;
     }
 
     
@@ -145,9 +146,9 @@ public class ObjectIdentifier implements Serializable {
         // Now get the components ("sub IDs") one at a time. We fill a temporary buffer, resizing it as needed.
         boolean firstSubid = true;
         for (components = new int[allocationQuantum], componentLen = 0; in.available() > bufferEnd;) {
-            int component = getComponent(in);
-
             if (firstSubid) {
+                // the first two components are combined (x * 40 + y): so the value can be larger than the second component
+                long component = getComponent(in, Integer.MAX_VALUE + 80L);
 
                 /*
                  * The ISO root has three children (0, 1, 2) and those nodes
@@ -167,7 +168,7 @@ public class ObjectIdentifier implements Serializable {
                     x = 2;
                 }
                 
-                int y = component - (x * 40);
+                int y = (int) (component - (x * 40));
 
                 components[0] = x;
                 components[1] = y;
@@ -178,11 +179,11 @@ public class ObjectIdentifier implements Serializable {
 
                 //Other components are encoded less exotically. The only potential trouble is the need to grow the array.
                 if (componentLen >= components.length) {
-                    int[] tmpComponents = new int[components.length + allocationQuantum];
+                    int[] tmpComponents = new int[components.length * 2];
                     System.arraycopy(components, 0, tmpComponents, 0, components.length);
                     components = tmpComponents;
                 }
-                components[componentLen++] = component;
+                components[componentLen++] = (int) getComponent(in, Integer.MAX_VALUE);
             }
         }
 
@@ -198,18 +199,28 @@ public class ObjectIdentifier implements Serializable {
      * n.b. the only public interface is DEROutputStream.putOID()
      * 
      * @param out the stream
-     * @throws IllegalArgumentException if the object identifier has less than 2 components
+     * @throws IllegalArgumentException if the object identifier has less than 2 components or an invalid component
      */
     void encode(DEROutputStream out) {
         if (components == null || componentLen < 2) {
             throw new IllegalArgumentException("X509.ObjectIdentifier() -- an object identifier needs at least 2 components");
         }
 
+        for (int n = 0; n < componentLen; n++) {
+            if (components[n] < 0) {
+                throw new IllegalArgumentException("X509.ObjectIdentifier() -- a component must not be negative");
+            }
+        }
+
+        if (components[0] > 2 || (components[0] < 2 && components[1] > 39)) {
+            throw new IllegalArgumentException("X509.ObjectIdentifier() -- invalid first components: " + components[0] + "." + components[1]);
+        }
+
         DEROutputStream bytes = new DEROutputStream();
         int i;
 
         // the first two components are combined into one sub identifier, which is encoded like the others (e.g. 2.999)
-        putComponent(bytes, (components[0] * 40) + components[1]);
+        putComponent(bytes, (components[0] * 40L) + components[1]);
         for (i = 2; i < componentLen; i++) {
             putComponent(bytes, components[i]);
         }
@@ -221,22 +232,26 @@ public class ObjectIdentifier implements Serializable {
 
     
     /**
-     * Tricky OID component parsing technique ... note that one bit per octet is lost, this returns at most 28 bits of component.
+     * Tricky OID component parsing technique ... note that one bit per octet is lost, a component has at most 5 octets.
      * Also, notice this parses in big-endian format.
-     * 
+     *
      * @param in the stream
+     * @param maxValue the maximum value
      * @return the component id
-     * @throws IOException In case of a data error
+     * @throws IOException In case of a data error or if the value is larger than the maximum value
      */
-    private static int getComponent(DERInputStream in) throws IOException {
-        int retval;
+    private static long getComponent(DERInputStream in, long maxValue) throws IOException {
+        long retval;
         int i;
         int tmp;
 
-        for (i = 0, retval = 0; i < 4; i++) {
+        for (i = 0, retval = 0; i < 5; i++) {
             retval <<= 7;
             tmp = in.getByte();
             retval |= (tmp & 0x07f);
+            if (retval > maxValue) {
+                break;
+            }
             if ((tmp & 0x080) == 0) {
                 return retval;
             }
@@ -252,12 +267,12 @@ public class ObjectIdentifier implements Serializable {
      * @param out the stream
      * @param v the value
      */
-    private static void putComponent(DEROutputStream out, int v) {
-        int val = v;
+    private static void putComponent(DEROutputStream out, long v) {
+        long val = v;
         int i;
-        byte[] buf = new byte[4];
+        byte[] buf = new byte[5]; // 32 bits need up to 5 octets with 7 bits
 
-        for (i = 0; i < 4; i++) {
+        for (i = 0; i < 5; i++) {
             buf[i] = (byte) (val & 0x07f);
             val >>>= 7;
             if (val == 0) {
@@ -289,10 +304,10 @@ public class ObjectIdentifier implements Serializable {
             return true;
         }
 
-        // for each component, the lesser component goes first
+        // the first different component decides, the lesser component goes first
         for (int i = 0; i < componentLen; i++) {
-            if (other.components[i] < components[i]) {
-                return true;
+            if (other.components[i] != components[i]) {
+                return other.components[i] < components[i];
             }
         }
 
@@ -327,7 +342,7 @@ public class ObjectIdentifier implements Serializable {
             return true;
         }
         
-        if (componentLen != other.componentLen) {
+        if (other == null || componentLen != other.componentLen) {
             return false;
         }
             
@@ -357,16 +372,14 @@ public class ObjectIdentifier implements Serializable {
      */
     @Override
     public String toString() {
-        String retval;
-        int i;
-
-        for (i = 0, retval = ""; i < componentLen; i++) {
+        StringBuilder result = new StringBuilder();
+        for (int i = 0; i < componentLen; i++) {
             if (i != 0) {
-                retval += ".";
+                result.append('.');
             }
-            retval += components[i];
+            result.append(components[i]);
         }
-        return retval;
+        return result.toString();
     }
 }
 

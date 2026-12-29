@@ -5,6 +5,7 @@
  */
 package com.github.toolarium.security.certificate;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -13,8 +14,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.toolarium.security.certificate.dto.CertificateStore;
 import com.github.toolarium.security.certificate.impl.CertificateVerifier;
+import com.github.toolarium.security.configuration.PKIConfigurationUtil;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,9 +27,12 @@ import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Date;
+import java.util.HashSet;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
@@ -93,6 +99,31 @@ public class CertificateFindingsTest {
 
 
     /**
+     * The issuer and the new certificate can have different key types.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testMixedKeyTypes() throws Exception {
+        String[] keyTypes = {"RSA", "EC"};
+        int[] keySizes = {2048, 256};
+        String[] signatureAlgorithms = {"SHA256withRSA", "SHA256withECDSA"};
+        java.util.Date now = new java.util.Date();
+        for (int i = 0; i < keyTypes.length; i++) {
+            java.security.KeyPair caKey = com.github.toolarium.security.pki.util.PKIUtil.getInstance().generateKeyPair(null, keyTypes[i], keySizes[i]);
+            CertificateStore ca = CertificateUtilFactory.getInstance().getGenerator().createCACertificate(caKey, null, "Mixed CA", now, 10);
+            for (int j = 0; j < keyTypes.length; j++) {
+                java.security.KeyPair key = com.github.toolarium.security.pki.util.PKIUtil.getInstance().generateKeyPair(null, keyTypes[j], keySizes[j]);
+                X509Certificate[] chain = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(key, ca, "mixed.example.com", null, now, 5).getCertificates();
+                assertEquals(keyTypes[j], chain[0].getPublicKey().getAlgorithm());
+                assertTrue(signatureAlgorithms[i].equalsIgnoreCase(chain[0].getSigAlgName()), chain[0].getSigAlgName());
+                CertificateUtilFactory.getInstance().getVerifier().verifyCertificateChain(null, chain);
+            }
+        }
+    }
+
+
+    /**
      * N36: an intermediate CA with path length 0 must not issue a sub CA, but it may issue a leaf.
      *
      * @throws Exception in case of error
@@ -121,6 +152,26 @@ public class CertificateFindingsTest {
         X509Certificate root = createCertificate(ROOT_DN, ROOT_DN, rootKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(true), true);
         X509Certificate leaf = createCertificate(LEAF_DN, ROOT_DN, leafKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(false), false);
         assertThrows(CertificateException.class, () -> new CertificateVerifier().verifyCertificateChain(null, new X509Certificate[] {leaf, root}));
+    }
+
+
+    /**
+     * An issuer with name constraints which are not critical is rejected too, because they are not enforced.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testNotCriticalNameConstraintsAreRejected() throws Exception {
+        long now = System.currentTimeMillis();
+        X500Name name = new X500Name(ROOT_DN);
+        X509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE, new Date(now - ONE_HOUR), new Date(now + ONE_DAY), name, rootKeyPair.getPublic());
+        builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+        GeneralSubtree[] permitted = new GeneralSubtree[] {new GeneralSubtree(new GeneralName(GeneralName.dNSName, "example.com"))};
+        builder.addExtension(Extension.nameConstraints, false, new NameConstraints(permitted, null));
+        X509Certificate root = new JcaX509CertificateConverter().getCertificate(builder.build(new JcaContentSignerBuilder(SIGNATURE_ALGORITHM).build(rootKeyPair.getPrivate())));
+        X509Certificate leaf = createCertificate(LEAF_DN, ROOT_DN, leafKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(false), false);
+        CertificateException e = assertThrows(CertificateException.class, () -> new CertificateVerifier().verifyCertificateChain(null, new X509Certificate[] {leaf, root}));
+        assertTrue(e.getMessage().contains("name constraints"), e.getMessage());
     }
 
 
@@ -250,6 +301,40 @@ public class CertificateFindingsTest {
 
 
     /**
+     * An IP address is written as IP address and not as DNS name; a name which only looks similar stays a DNS name.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testIpAddressAsAlternativeName() throws Exception {
+        final Integer dnsType = GeneralName.dNSName;
+        final Integer ipType = GeneralName.iPAddress;
+        ICertificateGenerator generator = CertificateUtilFactory.getInstance().getGenerator();
+
+        for (String address : new String[] {"192.168.1.10", "::1", "2001:db8::a"}) {
+            X509Certificate certificate = generator.createCreateCertificate(leafKeyPair, LEAF_DN, address, new Date(), VALIDITY_DAYS).getCertificates()[0];
+            assertEquals(1, certificate.getSubjectAlternativeNames().size());
+            java.util.List<?> entry = certificate.getSubjectAlternativeNames().iterator().next();
+            assertEquals(ipType, entry.get(0), address);
+            assertEquals(InetAddress.getByName(address), InetAddress.getByName((String) entry.get(1)));
+        }
+
+        for (String name : new String[] {"192.168.1.10.example.com", "192.168.1.256", "*.example.com"}) {
+            X509Certificate certificate = generator.createCreateCertificate(leafKeyPair, LEAF_DN, name, new Date(), VALIDITY_DAYS).getCertificates()[0];
+            java.util.List<?> entry = certificate.getSubjectAlternativeNames().iterator().next();
+            assertEquals(dnsType, entry.get(0), name);
+            assertEquals(name, entry.get(1));
+        }
+
+        // without alternative name the dn is used, together with localhost
+        X509Certificate fromDn = generator.createCreateCertificate("127.0.0.1").getCertificates()[0];
+        assertEquals(2, fromDn.getSubjectAlternativeNames().size());
+        assertTrue(fromDn.getSubjectAlternativeNames().contains(Arrays.asList(ipType, "127.0.0.1")));
+        assertTrue(fromDn.getSubjectAlternativeNames().contains(Arrays.asList(dnsType, HOST)));
+    }
+
+
+    /**
      * N67: the certificate chain of a certificate store can not be changed from outside.
      *
      * @throws Exception in case of error
@@ -284,6 +369,65 @@ public class CertificateFindingsTest {
         assertTrue(e.getMessage().contains(LEAF_DN));
         assertTrue(e.getMessage().contains(OTHER_LEAF_DN));
         assertFalse(e.getMessage().contains("Signature Algorithm"));
+    }
+
+
+    /**
+     * A chain is built independent of the order of the certificates, also if a cross-signed certificate of the CA, whose
+     * issuer is missing, comes first. The root certificate is the first entry of the result.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testBuildChainWithCrossSignedIssuer() throws Exception {
+        X509Certificate root = createCertificate(ROOT_DN, ROOT_DN, rootKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(true), false);
+        X509Certificate crossSignedRoot = createCertificate(ROOT_DN, OTHER_DN, rootKeyPair.getPublic(), subCaKeyPair.getPrivate(), new BasicConstraints(true), false);
+        X509Certificate intermediate = createCertificate(INTERMEDIATE_DN, ROOT_DN, intermediateKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(true), false);
+        X509Certificate leaf = createCertificate(LEAF_DN, INTERMEDIATE_DN, leafKeyPair.getPublic(), intermediateKeyPair.getPrivate(), new BasicConstraints(false), false);
+        ICertificateChainAnalyzer analyzer = CertificateUtilFactory.getInstance().geChainAnalyzer();
+        assertEquals(Arrays.asList(root, intermediate, leaf), analyzer.buildChainFor(leafKeyPair, Arrays.asList(crossSignedRoot, root, intermediate, leaf)));
+        assertEquals(Arrays.asList(root, intermediate, leaf), analyzer.buildChainFor(leafKeyPair, Arrays.asList(leaf, intermediate, root, crossSignedRoot)));
+        assertThrows(IllegalArgumentException.class, () -> analyzer.buildChainFor(leafKeyPair, Arrays.asList(crossSignedRoot, intermediate, leaf)));
+
+        // two CAs which only signed each other: no root and no endless loop
+        X509Certificate otherCa = createCertificate(OTHER_DN, ROOT_DN, subCaKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(true), false);
+        assertThrows(IllegalArgumentException.class, () -> analyzer.buildChainFor(leafKeyPair, Arrays.asList(crossSignedRoot, otherCa, intermediate, leaf)));
+    }
+
+
+    /**
+     * Certificates are read from a PEM content with text around the blocks and from a PKCS#7 block.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testReadPemWithTextAndPkcs7() throws Exception {
+        X509Certificate root = createCertificate(ROOT_DN, ROOT_DN, rootKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(true), false);
+        X509Certificate leaf = createCertificate(LEAF_DN, ROOT_DN, leafKeyPair.getPublic(), rootKeyPair.getPrivate(), new BasicConstraints(false), false);
+        ICertificateConverter converter = CertificateUtilFactory.getInstance().getConverter();
+        String leafPem = converter.formatPKCS7(leaf);
+        String rootPem = converter.formatPKCS7(root);
+        String content = "Certificate chain\r\n 0 s:CN = leaf - test\r\n" + leafPem.replace("\n", "\r\n") + "\n# root\n" + rootPem + "\n---\nServer certificate\n";
+        assertArrayEquals(new X509Certificate[] {leaf, root}, converter.getX509Certificates(content));
+        assertArrayEquals(new X509Certificate[] {leaf, root}, PKIConfigurationUtil.getInstance().getCertificate(content));
+
+        byte[] pkcs7 = CertificateFactory.getInstance("X.509").generateCertPath(Arrays.asList(leaf, root)).getEncoded("PKCS7");
+        String pkcs7Pem = "-----BEGIN PKCS7-----\n" + Base64.getMimeEncoder().encodeToString(pkcs7) + "\n-----END PKCS7-----\n";
+        X509Certificate[] certificates = PKIConfigurationUtil.getInstance().getCertificate(pkcs7Pem);
+        assertEquals(new HashSet<>(Arrays.asList(leaf, root)), new HashSet<>(Arrays.asList(certificates)));
+        assertEquals(2, certificates.length);
+
+        String leafLines = leafPem + "\n";
+        // a damaged or not supported block is not ignored, other blocks are
+        assertThrows(CertificateException.class, () -> converter.getX509Certificates(leafLines + rootPem.replace("BEGIN CERTIFICATE-----", "BEGIN CERTIFICATE----")));
+        assertThrows(CertificateException.class, () -> converter.getX509Certificates(leafLines + rootPem.replace("-----BEGIN CERTIFICATE", "BEGIN CERTIFICATE")));
+        assertThrows(CertificateException.class, () -> converter.getX509Certificates(leafLines + rootPem.replace(" CERTIFICATE", " TRUSTED CERTIFICATE")));
+        assertThrows(CertificateException.class, () -> converter.getX509Certificates(leafLines + pkcs7Pem.replace(" PKCS7", " PKCS #7 SIGNED DATA")));
+        assertEquals(1, converter.getX509Certificates(leafLines + rootPem.replace(" CERTIFICATE", " CERTIFICATE REQUEST")).length);
+
+        // an incomplete block is not ignored
+        assertThrows(CertificateException.class, () -> converter.getX509Certificates(leafLines + rootPem.substring(0, rootPem.length() / 2)));
+        assertThrows(CertificateException.class, () -> converter.getX509Certificates("-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----"));
     }
 
 

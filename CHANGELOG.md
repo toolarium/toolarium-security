@@ -5,7 +5,53 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [ 1.2.1 ] - 2026-10-27
+## [ 1.2.1 ] - 2026-12-29
+### Added
+- `CryptionOutputStream.abort()` marks an encryption with incomplete content as invalid.
+- `CryptoHashUtil.createHmac` returns the raw bytes of an HMAC.
+- EC private keys in the SEC1 format of OpenSSL and RSA public keys in the PKCS#1 format can be read.
+- `RSAPrivateKeyPKCS8` implements `RSAPrivateCrtKey`.
+- `ToolariumTrustManager.getCertificateCheckResult()` returns the result of the last check as enum.
+
+### Changed
+- Updated toolarium-common to 1.3.0; projects no longer have to add this dependency on their own.
+- `CryptionSymmetric` uses 600 000 PBKDF2 iterations for a passphrase (was 100 000) and accepts up to 1 200 000 when decrypting (was 200 000). Existing data can still be decrypted; to read new data with version 1.2.0, raise its `maxIterations` or write with `iterations(200_000)`.
+- `KeyStoreUtil.createKeyStore` returns the existing key store with a warning if the file already exists (before, it was overwritten).
+- `SecurityManagerProviderFactory.getSecurityManagerProvider` reuses an existing key with the given alias (before, it was replaced).
+- The alias of a `KeyStoreConfiguration` selects the key to use (before, it was ignored).
+- A key store file can only be written with a password, and a `CertificateStore` only with certificates.
+- `HashId` rejects an alphabet with a space, and `JsonSignatureUtil.sign` rejects content which is not a single JSON object.
+- `ToolariumTrustManager` rejects wildcards such as `*.co.uk` and no longer looks up host names in the DNS: connections by IP address need a certificate with this IP address.
+- `KeyConverterFactory.getConverter()` returns `ICertificateConverter` (was `CertificateConverter`) and `DERValue.tag_UTF8String` is corrected to 12: recompile code which uses them.
+- `CertificateStore` objects with the same certificates and keys are equal.
+- `JavaSecurityTester` ends with the exit code 1 if a test fails.
+- Weak keys, few PBKDF2 iterations and short challenges are logged as warning.
+
+### Fixed
+- TLS connections failed if the server did not send its root certificate, if its CA had changed the key or if cross-signed certificates were used.
+- Certificates generated for an IP address were rejected by clients.
+- Certificates could not be created with another key type than their CA, e.g. an EC key signed by an RSA CA.
+- Reading a PKCS#12 file lost all certificates of the chain except the first one.
+- A failed write destroyed an existing certificate or key file, and updating a key store file could fail on Windows.
+- Certificates could not be read from PEM content with additional text or from PKCS#7 blocks.
+- Internationalized host names were not supported.
+- A client connection without its own key store failed.
+- `EC` keys could not be generated without a key size; the default is now 256.
+- Check digits: `validate` returns `false` for data without a number and accepts a lower case `x` for modulo 11.
+- Missing files, incomplete configurations and invalid keys or certificates give a clear exception.
+
+### Security
+- Updated BouncyCastle to 1.87 (CVE-2026-103612).
+- An empty certificate chain is rejected (before, it was accepted).
+- The strict chain validation rejects weak algorithms and keys by the rules of the Java installation, and certificates of a CA whose name constraints are not marked as critical (old behaviour: `setStrictChainValidation(false)`).
+- A revoked certificate was accepted if an issuer in its chain had no CRL or OCSP endpoint.
+- `ToolariumTrustManager` rejects the connection if `trustServerCertificate` returns `false` (before, it was accepted); it is only called for the server certificate.
+- If none of the given cipher suites is supported, the recommended ones are used with a warning (before, the JVM defaults).
+- Restricted SSL contexts respect a TLS version which is disabled in the JVM.
+- Encrypting with an empty passphrase is rejected; existing data can still be decrypted.
+- `ChallengeResponseUtil.generateResponse` rejects readable text of at least 16 bytes: use random data as challenge.
+- `HashId.decrypt` rejects a hash longer than 1024 characters, which could block the caller for minutes; set another limit with `decrypt(hash, maxLength)`.
+- Decrypting small invalid data could reserve up to 16 MB of memory.
 
 ## [ 1.2.0 ] - 2026-10-27
 ### Added

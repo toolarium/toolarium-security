@@ -33,6 +33,9 @@ import org.slf4j.LoggerFactory;
  * public key (RSA-OAEP). Only the owner of the private key can decrypt the content; a modified content is detected and
  * rejected.
  *
+ * <p>It does not prove who encrypted the content: everybody with the public key can create valid encrypted data. Sign the
+ * content if the sender must be known.</p>
+ *
  * <p>{@link #getInstance()} uses the defaults: the default provider, AES with a 256 bit key, RSA-OAEP with SHA-256 and
  * chunks of 64 KB. Other settings can be chosen with {@link #builder()}; only secure settings are offered. The settings
  * are stored in the encrypted data, so every instance can decrypt the data of any other instance. The keys are passed
@@ -291,7 +294,7 @@ public final class CryptionAsymmetric {
      * @param chunkSize the chunk size
      */
     private CryptionAsymmetric(String provider, AesKeySize aesKeySize, OaepHash oaepHash, int chunkSize) {
-        this.provider = provider;
+        this.provider = CryptionStreamSupport.normalizeProvider(provider);
         this.aesKeySize = aesKeySize;
         this.oaepHash = oaepHash;
         this.chunkSize = chunkSize;

@@ -23,9 +23,10 @@ public interface ICertificateConverter {
     /**
      * Reads a PKCS#7 (with base64 encoded) X509 certificates from a file, which are each bounded at the beginning by
      * <code>-----BEGIN CERTIFICATE-----</code>, and bounded at the end by <code>-----END CERTIFICATE-----</code>.
+     * Blocks with <code>-----BEGIN PKCS7-----</code> are read too, text outside of the blocks is ignored.
      *
      * @param file the file to read
-     * @return the read certificates
+     * @return the read certificates or null if there is no content (null or empty); content which consists only of blanks gives an exception
      * @throws GeneralSecurityException in case of error
      * @throws IOException in case of error
      */
@@ -35,9 +36,10 @@ public interface ICertificateConverter {
     /**
      * Read a PKCS#7 (with base64 encoded) X509 certificates from the given buffer, which are each bounded at the beginning by
      * <code>-----BEGIN CERTIFICATE-----</code>, and bounded at the end by <code>-----END CERTIFICATE-----</code>.
+     * Blocks with <code>-----BEGIN PKCS7-----</code> are read too, text outside of the blocks is ignored.
      *
      * @param content the content
-     * @return the read certificates
+     * @return the read certificates or null if there is no content (null or empty); content which consists only of blanks gives an exception
      * @throws GeneralSecurityException in case of error
      */
     X509Certificate[] getX509Certificates(String content) throws GeneralSecurityException;

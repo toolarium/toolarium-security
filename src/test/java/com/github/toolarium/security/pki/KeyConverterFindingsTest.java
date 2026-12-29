@@ -12,11 +12,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.toolarium.security.certificate.ICertificateConverter;
 import com.github.toolarium.security.pki.impl.DSAKeyConverter;
 import com.github.toolarium.security.pki.impl.ECKeyConverter;
 import com.github.toolarium.security.pki.impl.RSAKeyConverter;
 import com.github.toolarium.security.pki.impl.rsa.RSAPrivateKeyPKCS8;
 import com.github.toolarium.security.pki.util.PKIUtil;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -29,11 +34,15 @@ import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPrivateCrtKeySpec;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.junit.jupiter.api.Test;
 
 
@@ -89,7 +98,12 @@ public class KeyConverterFindingsTest {
         ExecutorService executor = Executors.newFixedThreadPool(THREADS);
         List<Future<byte[]>> results = new ArrayList<Future<byte[]>>();
         try {
-            Callable<byte[]> task = () -> privateKey.getEncoded();
+            // all threads start at the same time
+            final CyclicBarrier barrier = new CyclicBarrier(THREADS);
+            Callable<byte[]> task = () -> {
+                barrier.await();
+                return privateKey.getEncoded();
+            };
             for (int i = 0; i < THREADS; i++) {
                 results.add(executor.submit(task));
             }
@@ -190,6 +204,8 @@ public class KeyConverterFindingsTest {
      */
     @Test
     public void testConverterType() {
+        ICertificateConverter certificateConverter = KeyConverterFactory.getInstance().getConverter();
+        assertNotNull(certificateConverter);
         assertTrue(KeyConverterFactory.getInstance().getConverter("rsa") instanceof RSAKeyConverter);
         assertTrue(KeyConverterFactory.getInstance().getConverter(" Dsa ") instanceof DSAKeyConverter);
         assertTrue(KeyConverterFactory.getInstance().getConverter("ec") instanceof ECKeyConverter);
@@ -220,6 +236,138 @@ public class KeyConverterFindingsTest {
         String invalidPublicKeyPem = replaceFirstBase64A(publicKeyPem);
         assertThrows(GeneralSecurityException.class, () -> converter.getPrivateKey(invalidPrivateKeyPem));
         assertThrows(GeneralSecurityException.class, () -> converter.getPublicKey(invalidPublicKeyPem));
+    }
+
+
+    /**
+     * A PEM without key data is reported and does not return null.
+     */
+    @Test
+    public void testEmptyPrivateKeyPem() {
+        String legacyPem = RSAKeyConverter.PRIVATE_RSA_KEY_START + "\n" + RSAKeyConverter.PRIVATE_RSA_KEY_END;
+        String standardPem = RSAKeyConverter.PRIVATE_KEY_START + "\n" + RSAKeyConverter.PRIVATE_KEY_END;
+        assertThrows(InvalidKeySpecException.class, () -> new RSAKeyConverter().getPrivateKey(legacyPem));
+        assertThrows(InvalidKeySpecException.class, () -> new RSAKeyConverter().getPrivateKey(standardPem));
+    }
+
+
+    /**
+     * A RSA public key in PKCS#1 format can be read.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testPKCS1PublicKey() throws Exception {
+        PublicKey publicKey = PKIUtil.getInstance().generateKeyPair(null, RSA, 2048).getPublic();
+        byte[] pkcs1 = SubjectPublicKeyInfo.getInstance(publicKey.getEncoded()).parsePublicKey().getEncoded();
+        String pem = PKIUtil.getInstance().formatBuffer(Base64.getEncoder().encodeToString(pkcs1), 64, RSAKeyConverter.PUBLIC_RSA_KEY_START, RSAKeyConverter.PUBLIC_RSA_KEY_END);
+        assertEquals(publicKey, new RSAKeyConverter().getPublicKey(pem));
+
+        // a key of another type is still rejected
+        String ecPem = new ECKeyConverter().formatPublicKey(new ECKeyConverter().generateKeyPair().getPublic());
+        assertThrows(InvalidKeySpecException.class, () -> new RSAKeyConverter().getPublicKey(ecPem));
+    }
+
+
+    /**
+     * The key type specific header of an older version is replaced by the standard header.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testFormatPemWithLegacyHeader() throws Exception {
+        assertFormatLegacyPem(new RSAKeyConverter(), RSAKeyConverter.PRIVATE_RSA_KEY_START, RSAKeyConverter.PRIVATE_RSA_KEY_END);
+        assertFormatLegacyPem(new ECKeyConverter(), ECKeyConverter.PRIVATE_EC_KEY_START, ECKeyConverter.PRIVATE_EC_KEY_END);
+
+        // a PKCS#1 key keeps its header, the standard header is only valid for PKCS#8
+        PrivateKey privateKey = PKIUtil.getInstance().generateKeyPair(null, RSA, 2048).getPrivate();
+        byte[] pkcs1 = PrivateKeyInfo.getInstance(privateKey.getEncoded()).parsePrivateKey().toASN1Primitive().getEncoded();
+        String pkcs1Pem = PKIUtil.getInstance().formatBuffer(Base64.getEncoder().encodeToString(pkcs1), 64, RSAKeyConverter.PRIVATE_RSA_KEY_START, RSAKeyConverter.PRIVATE_RSA_KEY_END);
+        assertEquals(pkcs1Pem, new RSAKeyConverter().formatPKCS8(pkcs1Pem));
+
+        // the same with a SEC1 key and with the header lines of an encrypted key
+        byte[] sec1 = PrivateKeyInfo.getInstance(new ECKeyConverter().generateKeyPair().getPrivate().getEncoded()).parsePrivateKey().toASN1Primitive().getEncoded();
+        String sec1Pem = PKIUtil.getInstance().formatBuffer(Base64.getEncoder().encodeToString(sec1), 64, ECKeyConverter.PRIVATE_EC_KEY_START, ECKeyConverter.PRIVATE_EC_KEY_END);
+        assertEquals(sec1Pem, new ECKeyConverter().formatPKCS8(sec1Pem));
+        String encryptedPem = pkcs1Pem.replace(RSAKeyConverter.PRIVATE_RSA_KEY_START, RSAKeyConverter.PRIVATE_RSA_KEY_START + "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n");
+        assertEquals(encryptedPem, new RSAKeyConverter().formatPKCS8(encryptedPem));
+    }
+
+
+    /**
+     * The encoding check accepts only complete PKCS#8 encoded RSA private keys.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testCheckEncoding() throws Exception {
+        new RSAPrivateKeyPKCS8(PKIUtil.getInstance().generateKeyPair(null, RSA, 2048).getPrivate().getEncoded()).checkEncoding();
+
+        byte[] ecKey = new ECKeyConverter().generateKeyPair().getPrivate().getEncoded();
+        assertThrows(InvalidKeySpecException.class, () -> new RSAPrivateKeyPKCS8(ecKey).checkEncoding());
+        assertThrows(InvalidKeySpecException.class, () -> new RSAPrivateKeyPKCS8(new byte[] {0x30, 0x03, 0x02, 0x01, 0x00}).checkEncoding());
+    }
+
+
+    /**
+     * A key can be serialized, no matter how it was created and used before.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testSerializePrivateKey() throws Exception {
+        PrivateKey original = PKIUtil.getInstance().generateKeyPair(null, RSA, 2048).getPrivate();
+        RSAPrivateCrtKeySpec keySpec = KeyFactory.getInstance(RSA).getKeySpec(original, RSAPrivateCrtKeySpec.class);
+        RSAPrivateKeyPKCS8 fromKeySpec = new RSAPrivateKeyPKCS8(keySpec);
+        RSAPrivateKeyPKCS8 fromBytes = new RSAPrivateKeyPKCS8(original.getEncoded());
+        assertEquals(keySpec.getModulus(), fromBytes.getModulus());
+
+        for (RSAPrivateKeyPKCS8 privateKey : new RSAPrivateKeyPKCS8[] {fromKeySpec, fromBytes}) {
+            RSAPrivateKeyPKCS8 copy = serialize(privateKey);
+            assertArrayEquals(privateKey.getEncoded(), copy.getEncoded());
+            assertEquals(keySpec.getModulus(), copy.getModulus());
+            assertEquals(keySpec.getPrivateExponent(), copy.getPrivateExponent());
+        }
+
+        fromBytes.destroy();
+        assertTrue(serialize(fromBytes).isDestroyed());
+    }
+
+
+    /**
+     * Serialize and deserialize a private key.
+     *
+     * @param privateKey the private key
+     * @return the copy
+     * @throws Exception in case of error
+     */
+    private RSAPrivateKeyPKCS8 serialize(RSAPrivateKeyPKCS8 privateKey) throws Exception {
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(data)) {
+            out.writeObject(privateKey);
+        }
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(data.toByteArray()))) {
+            return (RSAPrivateKeyPKCS8) in.readObject();
+        }
+    }
+
+
+    /**
+     * Assert that a PEM with a key type specific header is formatted like the key itself.
+     *
+     * @param converter the converter
+     * @param legacyStart the key type specific PEM start
+     * @param legacyEnd the key type specific PEM end
+     * @throws Exception in case of error
+     */
+    private void assertFormatLegacyPem(IKeyConverter converter, String legacyStart, String legacyEnd) throws Exception {
+        PrivateKey privateKey = converter.generateKeyPair().getPrivate();
+        String content = Base64.getEncoder().encodeToString(privateKey.getEncoded());
+        String legacyPem = PKIUtil.getInstance().formatBuffer(content, 64, legacyStart, legacyEnd);
+        String expected = converter.formatPrivateKey(privateKey);
+        assertEquals(expected, converter.formatPKCS8(legacyPem));
+        assertEquals(expected, converter.formatPKCS8(expected));
+        assertEquals(expected, converter.formatPKCS8(content));
     }
 
 

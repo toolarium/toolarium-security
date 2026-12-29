@@ -14,6 +14,7 @@ import java.security.KeyPair;
 import java.security.Security;
 import java.util.Base64;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +43,15 @@ public class SignatureUtilTest {
 
 
     /**
+     * Remove the provider, so other tests do not depend on it.
+     */
+    @AfterAll
+    public static void removeProvider() {
+        Security.removeProvider(BC);
+    }
+
+
+    /**
      * Test
      * 
      * @throws GeneralSecurityException occurs, if the test contains errors.
@@ -50,7 +60,7 @@ public class SignatureUtilTest {
     public void testRSA2048() throws GeneralSecurityException {
         Security.addProvider(new BouncyCastleProvider());
         String content = "1234565467084870t8re09mgfdjkgfdjsdkljkldjklsdjfkl jfklsdj klfsdj klfj sdklfj sdkljfklsdj fklsdklsfd";
-        doSignAndValidate(BC, RSA, 2024, SHA256WITH_RSA, content);
+        doSignAndValidate(BC, RSA, 2048, SHA256WITH_RSA, content);
     }
 
     

@@ -22,6 +22,7 @@ import java.util.Enumeration;
 
 /**
  * Read only view of a keystore: every read is delegated, every change is rejected with a {@link KeyStoreException}.
+ * Only <code>load</code> with data gives an {@link IOException} instead, because its signature allows no {@link KeyStoreException}.
  * It is used for the shared default trust keystore, so a caller can not change the trust of the whole JVM by accident.
  *
  * @author patrick

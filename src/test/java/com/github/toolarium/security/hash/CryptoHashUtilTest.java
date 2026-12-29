@@ -143,19 +143,51 @@ public class CryptoHashUtilTest {
         assertNotNull(digest3);
         assertNotNull(digest4);
 
-        assertEquals(Arrays.toString(digest1), Arrays.toString(digest1));
-        assertEquals(Arrays.toString(digest2), Arrays.toString(digest2));
-        assertEquals(Arrays.toString(digest3), Arrays.toString(digest3));
-        assertEquals(Arrays.toString(digest4), Arrays.toString(digest4));
-
         assertEquals(Arrays.toString(digest1), Arrays.toString(digest2));
-        assertEquals(Arrays.toString(digest2), Arrays.toString(digest1));
 
         assertNotEquals(Arrays.toString(digest2), Arrays.toString(digest3));
         assertNotEquals(Arrays.toString(digest3), Arrays.toString(digest2));
         assertNotEquals(Arrays.toString(digest1), Arrays.toString(digest3));
         assertNotEquals(Arrays.toString(digest3), Arrays.toString(digest1));
         assertNotEquals(Arrays.toString(digest1), Arrays.toString(digest4));
+    }
+
+
+    /**
+     * Test the hash with key with the test vectors of RFC 4231 (test cases 1, 2 and 6): the result is the hexadecimal text.
+     *
+     * @throws GeneralSecurityException in case of error
+     */
+    @Test
+    public void testHashWithKeyRfc4231() throws GeneralSecurityException {
+        byte[] key1 = new byte[20];
+        Arrays.fill(key1, (byte) 0x0b);
+        assertHashWithKey("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", key1, "Hi There");
+        assertHashWithKey("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "Jefe".getBytes(StandardCharsets.US_ASCII), "what do ya want for nothing?");
+
+        // the key is longer than the block size
+        byte[] key6 = new byte[131];
+        Arrays.fill(key6, (byte) 0xaa);
+        assertHashWithKey("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", key6, "Test Using Larger Than Block-Size Key - Hash Key First");
+    }
+
+
+    /**
+     * Assert the hash with key.
+     *
+     * @param expected the expected hash
+     * @param key the key
+     * @param message the message
+     * @throws GeneralSecurityException in case of error
+     */
+    private void assertHashWithKey(String expected, byte[] key, String message) throws GeneralSecurityException {
+        byte[] hash = CryptoHashUtil.getInstance().createHashWithKey(null, key, message.getBytes(StandardCharsets.US_ASCII));
+        assertEquals(expected, new String(hash, StandardCharsets.US_ASCII));
+
+        // the same HMAC as raw bytes
+        byte[] hmac = CryptoHashUtil.getInstance().createHmac(null, key, message.getBytes(StandardCharsets.US_ASCII));
+        assertEquals(32, hmac.length);
+        assertEquals(expected, String.format("%064x", new java.math.BigInteger(1, hmac)));
     }
 
 

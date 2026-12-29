@@ -11,12 +11,17 @@ import java.security.InvalidKeyException;
 import java.security.KeyPair;
 import java.security.PublicKey;
 import java.security.SignatureException;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import javax.security.auth.x500.X500Principal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,41 +59,65 @@ public class CertificateChainAnalyzer implements ICertificateChainAnalyzer {
      */
     @Override
     public List<X509Certificate> buildChainFor(PublicKey key, Collection<X509Certificate> certs) throws IllegalArgumentException, IllegalStateException {
-        final List<X509Certificate> chain = new ArrayList<X509Certificate>(certs.size());
-
         final X509Certificate subject = getCertificateFor(key, certs);
         if (subject == null) {
             throw new IllegalArgumentException("Cannot find X509Certificate which corresponds to " + key);
         }
         
-        chain.add(subject);
-
-        // Keep going until we find a root certificate (or until the chain can't be continued)
-        X509Certificate old = null;
+        // Breadth first search towards the root: a CA can have several certificates (e.g. cross-signed and self-signed), so all
+        // issuers are tried. The map contains the next certificate towards the subject; every certificate is visited once.
+        final Map<X509Certificate, X509Certificate> issuedCertificates = new HashMap<X509Certificate, X509Certificate>();
+        final Deque<X509Certificate> queue = new ArrayDeque<X509Certificate>();
+        issuedCertificates.put(subject, null);
+        queue.add(subject);
         X509Certificate current = subject;
-        while (current != null && (old == null || !old.equals(current)) && !isSelfSigned(current)) {
-            old = current;
-            current = getIssuer(current, certs);
-
-            if (current != null) {
-                chain.add(current);
-            } else {
-                LOG.warn("Building chain for {} cert[s] but had to stop after {} because I could not find the issuer for {}", certs.size(), chain.size(), old.getSubjectX500Principal());
-                throw new IllegalArgumentException("Could not determine issuer for certificate: " + old.getSubjectX500Principal() + ". Please ensure certificate list contains all certificates back to the CA's self-signed root!");
+        while (!queue.isEmpty()) {
+            current = queue.remove();
+            if (isSelfSigned(current)) {
+                return createRootFirstChain(current, issuedCertificates);
             }
 
-            if (chain.size() > certs.size()) {
-                LOG.warn("Too many certificates in chain. Chain: {}, Source: {}", Arrays.toString(getPrincipals(chain)), Arrays.toString(getPrincipals(new ArrayList<X509Certificate>(certs))));
-                throw new IllegalStateException("Chain build failed: too many certs in chain (greater than number of input certs)! Chain: " + Arrays.toString(getPrincipals(chain)));
+            for (X509Certificate cert : certs) {
+                if (!issuedCertificates.containsKey(cert) && isIssuer(cert, current)) {
+                    issuedCertificates.put(cert, current);
+                    queue.add(cert);
+                }
             }
         }
 
-        // Normalise the array: the chain leads towards the root and its last certificate is already verified as
-        // self-signed, so the signatures are not verified again
-        if (chain.size() == 1) {
-            return Collections.unmodifiableList(chain);
+        LOG.warn("Building chain for {} cert[s] but had to stop after {} because I could not find the issuer for {}", certs.size(), issuedCertificates.size(), current.getSubjectX500Principal());
+        throw new IllegalArgumentException("Could not determine issuer for certificate: " + current.getSubjectX500Principal() + ". Please ensure certificate list contains all certificates back to the CA's self-signed root!");
+    }
+
+
+    /**
+     * Create the chain from the root certificate to the subject.
+     *
+     * @param root the root certificate
+     * @param issuedCertificates the next certificate towards the subject for each certificate, null for the subject
+     * @return the read-only chain, root certificate first
+     */
+    private List<X509Certificate> createRootFirstChain(X509Certificate root, Map<X509Certificate, X509Certificate> issuedCertificates) {
+        final List<X509Certificate> chain = new ArrayList<X509Certificate>();
+        X509Certificate certificate = root;
+        while (certificate != null) {
+            chain.add(certificate);
+            certificate = issuedCertificates.get(certificate);
         }
-        return reverse(chain);
+
+        return Collections.unmodifiableList(chain);
+    }
+
+
+    /**
+     * Check if a certificate is the issuer of an other certificate.
+     *
+     * @param issuer the possible issuer
+     * @param certificate the certificate
+     * @return true if the name matches and the certificate is signed by the issuer
+     */
+    private boolean isIssuer(X509Certificate issuer, X509Certificate certificate) {
+        return issuer.getSubjectX500Principal().equals(certificate.getIssuerX500Principal()) && isSignedBy(certificate, issuer.getPublicKey());
     }
 
 
@@ -97,14 +126,38 @@ public class CertificateChainAnalyzer implements ICertificateChainAnalyzer {
      */
     @Override
     public X509Certificate getCertificateFor(PublicKey publicKey, Collection<X509Certificate> certs) {
-        // Search through the certs until we find the public key we're looking for
+        // Search through the certs until we find the public key we're looking for; a certificate can be renewed with the
+        // same key, so a currently valid certificate is preferred
+        X509Certificate result = null;
         for (X509Certificate cert : certs) {
             if (cert.getPublicKey().equals(publicKey)) {
-                return cert;
+                if (isValid(cert)) {
+                    return cert;
+                }
+
+                if (result == null) {
+                    result = cert;
+                }
             }
         }
 
-        return null;
+        return result;
+    }
+
+
+    /**
+     * Check if a certificate is currently valid.
+     *
+     * @param certificate the certificate
+     * @return true if it is valid
+     */
+    private boolean isValid(X509Certificate certificate) {
+        try {
+            certificate.checkValidity();
+            return true;
+        } catch (CertificateException e) {
+            return false;
+        }
     }
 
 
@@ -161,10 +214,8 @@ public class CertificateChainAnalyzer implements ICertificateChainAnalyzer {
     @Override
     public X509Certificate getIssuer(X509Certificate subject, Collection<X509Certificate> certs) {
         for (X509Certificate cert : certs) {
-            if (cert.getSubjectX500Principal().equals(subject.getIssuerX500Principal())) {
-                if (isSignedBy(subject, cert.getPublicKey())) {
-                    return cert;
-                }
+            if (isIssuer(cert, subject)) {
+                return cert;
             }
         }
 
@@ -177,12 +228,16 @@ public class CertificateChainAnalyzer implements ICertificateChainAnalyzer {
      */
     @Override
     public X500Principal[] getPrincipals(List<X509Certificate> chain) {
-        if (chain.contains(null)) {
-            throw new IllegalArgumentException("Certificate chain contains null!");
+        if (chain == null || chain.isEmpty()) {
+            throw new IllegalArgumentException("Must provide a chain that is non-null and non-empty");
         }
-        
+
         X500Principal[] array = new X500Principal[chain.size()];
         for (int i = 0; i < array.length; i++) {
+            // no contains(null): the lists of Java 9 and newer throw a NullPointerException
+            if (chain.get(i) == null) {
+                throw new IllegalArgumentException("Certificate chain contains null!");
+            }
             array[i] = chain.get(i).getSubjectX500Principal();
         }
         
@@ -212,7 +267,7 @@ public class CertificateChainAnalyzer implements ICertificateChainAnalyzer {
         
         // Sort the list so the root certificate comes first
         if (isSelfSigned(chain.get(0))) {
-            return Collections.unmodifiableList(chain);
+            return Collections.unmodifiableList(new ArrayList<X509Certificate>(chain));
         }
 
         // If, even when reversed, the chain doesn't have a root at the start then the chain's invalid;

@@ -18,8 +18,11 @@ import javax.crypto.SecretKey;
 /**
  * Output stream which encrypts the written content with a {@link CryptionAsymmetric} or a {@link CryptionSymmetric}.
  * The header is written when the stream is created, the content is written chunk by chunk. The stream must be closed,
- * the last chunk is written on {@link #close()}. The result can be decrypted with a {@link CryptionInputStream} or the
+ * the last chunk is written on {@link #close()}; if the content could not be written completely, {@link #abort()} must
+ * be called before. The result can be decrypted with a {@link CryptionInputStream} or the
  * decrypt methods of the same class.
+ *
+ * <p>A stream is not thread-safe: it must only be used by one thread at the same time.</p>
  *
  * @author patrick
  */
@@ -185,8 +188,23 @@ public class CryptionOutputStream extends OutputStream {
 
 
     /**
+     * Aborts the encryption and closes the underlying stream without writing the last chunk: decrypting the incomplete
+     * data fails. Call it if the content could not be written completely, e.g. if reading its source failed. A later
+     * {@link #close()} does nothing; if the stream is already closed, this method does nothing.
+     *
+     * @throws IOException if the underlying stream can not be closed
+     */
+    public void abort() throws IOException {
+        failed = true;
+        close();
+    }
+
+
+    /**
      * Writes the last chunk and closes the underlying stream. If writing a chunk failed before, no more data is
-     * written; the context is destroyed and the underlying stream is closed.
+     * written; the context is destroyed and the underlying stream is closed. This stream can not detect that the
+     * content is incomplete, e.g. after an exception in a try-with-resources block: call {@link #abort()} in this case,
+     * otherwise the incomplete content can be decrypted without an error.
      *
      * @see java.io.OutputStream#close()
      */

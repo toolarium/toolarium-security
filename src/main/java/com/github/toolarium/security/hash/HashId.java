@@ -15,7 +15,7 @@ import java.util.stream.Collectors;
 
 /**
  * HashId: A small Java class to generate YouTube-like hashes from one or many numbers, ported from javascript hashids.js by Ivan Akimov.
- * It was designed for web sites to use in URL shortening, tracking stuff, or making pages private (or at least unguessable).
+ * It was designed for web sites to use in URL shortening, or tracking stuff.
  * This algorithm tries to satisfy the following requirements: Hashes must be unique and decryptable.
  * They should be able to contain more than one integer (so you can use them in complex or clustered systems).
  * You should be able to specify minimum hash length.
@@ -23,6 +23,8 @@ import java.util.stream.Collectors;
  * Instead of showing items as 1, 2, or 3, you could show them as U6dc, u87U, and HMou. You don't have to store these hashes 
  * in the database, but can encrypt + decrypt on the fly.
  * All (long) integers need to be greater than or equal to zero.
+ *
+ * <p>The hashes are only obfuscated, not encrypted: do not use them to protect data or as a replacement of an access check.</p>
  * 
  * @author patrick
  */
@@ -31,6 +33,7 @@ public final class HashId {
 
     private static final int[] PRIMES = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43 };
     private static final int[] SEPS_INDICES = {0, 4, 8, 12 };
+    private static final int MAX_HASH_LENGTH = 1024;
     private final String salt;
     private final String alphabet;
     private final int minHashLength;
@@ -50,7 +53,12 @@ public final class HashId {
         if (alphabet == null || alphabet.trim().isEmpty()) {
             throw new IllegalArgumentException("alphabet must not be empty");
         }
-        
+
+        // the space is used internally as placeholder and separator
+        if (alphabet.indexOf(' ') >= 0) {
+            throw new IllegalArgumentException("alphabet must not contain a space");
+        }
+
         if (salt != null) {
             this.salt = salt;
         } else {
@@ -130,8 +138,9 @@ public final class HashId {
      * 
      * @param salt the salt
      * @param minHashLength the min hash length
-     * @param alphabet the alphabet
+     * @param alphabet the alphabet: at least 4 unique characters and no space
      * @return the instance
+     * @throws IllegalArgumentException In case of an invalid alphabet
      */
     public static HashId createHashId(String salt, int minHashLength, String alphabet) {
         return new HashId(salt, minHashLength, alphabet);
@@ -174,6 +183,9 @@ public final class HashId {
      *
      * <p>The sign is not encoded: a negative number is encoded as its absolute value.</p>
      *
+     * <p>Very many numbers can give a hash id which is longer than the default limit of {@link #decrypt(String)}: use
+     * {@link #decrypt(String, int)} to decrypt it.</p>
+     *
      * @param inputNumbers some numbers
      * @return the generated hash id
      * @throws IllegalArgumentException if the numbers are null or contain {@link Long#MIN_VALUE}, which has no absolute value
@@ -201,12 +213,30 @@ public final class HashId {
 
     
     /**
-     * Decrypt
-     * 
+     * Decrypt. A hash which is longer than 1024 characters (or than the min hash length, if it is larger) is invalid,
+     * see {@link #decrypt(String, int)} to define another limit.
+     *
      * @param hash the hash to decrypt
      * @return the decrypted hash or an empty array if the hash is invalid
      */
     public long[] decrypt(String hash) {
+        return decrypt(hash, Math.max(MAX_HASH_LENGTH, minHashLength));
+    }
+
+
+    /**
+     * Decrypt with a given maximum length. The effort grows with the square of the length: use a large limit only for
+     * hashes from a trusted source.
+     *
+     * @param hash the hash to decrypt
+     * @param maxLength the maximum length of the hash, a longer hash is invalid
+     * @return the decrypted hash or an empty array if the hash is invalid
+     */
+    public long[] decrypt(String hash, int maxLength) {
+        if (hash != null && hash.length() > maxLength) {
+            return new long[0];
+        }
+
         long[] inputNumbers;
         try {
             inputNumbers = decode(hash);

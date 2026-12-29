@@ -21,6 +21,7 @@ import org.bouncycastle.asn1.DERNull;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -77,15 +78,28 @@ public class RSAKeyConverter extends AbstractKeyConverter {
             return null;
         }
         
-        X509EncodedKeySpec spec;
+        byte[] decoded;
         try {
-            spec = new X509EncodedKeySpec(decodePublicKeyPem(content, PUBLIC_RSA_KEY_START, PUBLIC_RSA_KEY_END));
+            decoded = decodePublicKeyPem(content, PUBLIC_RSA_KEY_START, PUBLIC_RSA_KEY_END);
         } catch (IllegalArgumentException e) {
             throw new InvalidKeySpecException("Invalid " + getType() + " public key: " + e.getMessage(), e);
         }
 
         KeyFactory kf = getKeyFactory();
-        return kf.generatePublic(spec);
+        try {
+            return kf.generatePublic(new X509EncodedKeySpec(decoded));
+        } catch (InvalidKeySpecException e) {
+            // not X.509: try PKCS#1 (e.g. openssl rsa -RSAPublicKey_out), which is wrapped into X.509
+            try {
+                org.bouncycastle.asn1.pkcs.RSAPublicKey pkcs1 = org.bouncycastle.asn1.pkcs.RSAPublicKey.getInstance(decoded);
+                SubjectPublicKeyInfo publicKeyInfo = new SubjectPublicKeyInfo(new AlgorithmIdentifier(PKCSObjectIdentifiers.rsaEncryption, DERNull.INSTANCE), pkcs1);
+                return kf.generatePublic(new X509EncodedKeySpec(publicKeyInfo.getEncoded()));
+            } catch (IOException | RuntimeException | GeneralSecurityException ex) {
+                InvalidKeySpecException result = new InvalidKeySpecException("Invalid " + getType() + " public key (neither X.509 nor PKCS#1): " + e.getMessage(), e);
+                result.addSuppressed(ex);
+                throw result;
+            }
+        }
     }
 
 
@@ -103,6 +117,10 @@ public class RSAKeyConverter extends AbstractKeyConverter {
             normalizedData = normalizePKCS8(content);
         } catch (IllegalArgumentException e) {
             throw new InvalidKeySpecException("Invalid " + getType() + " private key: " + e.getMessage(), e);
+        }
+
+        if (normalizedData.isEmpty()) {
+            throw new InvalidKeySpecException("Invalid " + getType() + " private key: no key data");
         }
 
         try {

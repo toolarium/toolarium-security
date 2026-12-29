@@ -72,3 +72,6 @@ nb-configuration.xml
 .classpath
 .project
 .settings
+
+# Disallowed checked-in files (added by common-gradle-build)
+/.checkstyle

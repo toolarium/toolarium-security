@@ -19,15 +19,18 @@ import javax.crypto.SecretKey;
  * Input stream which decrypts content of a {@link CryptionAsymmetric} or a {@link CryptionSymmetric}, written by a
  * {@link CryptionOutputStream} or the encrypt methods of the same class. The header is read when the stream is
  * created, the content is decrypted chunk by chunk. Only verified content is returned; modified, reordered or
- * truncated data gives an {@link IOException} with a {@link GeneralSecurityException} as cause.
+ * truncated data gives an {@link IOException} with a {@link GeneralSecurityException} as cause. A stream is not thread-safe.
+ *
+ * <p>If a constructor throws an exception, e.g. because of a wrong key, the given input stream is not closed: the caller
+ * must close it.</p>
  *
  * @author patrick
  */
 public class CryptionInputStream extends InputStream {
     private final InputStream in;
     private final CryptionContext context;
-    private final byte[] encryptedChunk;
     private final Cipher cipher;
+    private byte[] encryptedChunk;
     private byte[] chunk;
     private int position;
     private long counter;
@@ -103,7 +106,7 @@ public class CryptionInputStream extends InputStream {
     private CryptionInputStream(InputStream in, CryptionContext context) throws GeneralSecurityException {
         this.in = in;
         this.context = context;
-        this.encryptedChunk = new byte[context.getChunkSize() + CryptionStreamSupport.TAG_SIZE];
+        this.encryptedChunk = new byte[Math.min(context.getChunkSize(), CryptionStreamSupport.DEFAULT_CHUNK_SIZE) + CryptionStreamSupport.TAG_SIZE];
         this.chunk = new byte[0];
         this.position = 0;
         this.counter = 0;
@@ -170,6 +173,10 @@ public class CryptionInputStream extends InputStream {
      */
     @Override
     public int available() throws IOException {
+        if (closed) {
+            return 0;
+        }
+
         return chunk.length - position;
     }
 
@@ -238,10 +245,18 @@ public class CryptionInputStream extends InputStream {
             pending = -1;
         }
 
+        // the chunk size of the header is not verified yet: the buffer only grows with the data which is really received
+        int maxLength = context.getChunkSize() + CryptionStreamSupport.TAG_SIZE;
         length += CryptionStreamSupport.read(in, encryptedChunk, length, encryptedChunk.length - length);
+        while (length == encryptedChunk.length && length < maxLength) {
+            byte[] previousChunk = encryptedChunk;
+            encryptedChunk = Arrays.copyOf(previousChunk, Math.min(maxLength, previousChunk.length * 2));
+            Arrays.fill(previousChunk, (byte) 0);
+            length += CryptionStreamSupport.read(in, encryptedChunk, length, encryptedChunk.length - length);
+        }
 
         boolean last = true;
-        if (length == encryptedChunk.length) {
+        if (length == maxLength) {
             pending = in.read();
             last = pending < 0;
         }

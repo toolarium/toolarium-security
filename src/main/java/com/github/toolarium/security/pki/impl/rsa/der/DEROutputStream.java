@@ -12,10 +12,17 @@ import com.github.toolarium.security.pki.impl.rsa.data.BitArray;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.GregorianCalendar;
+import java.util.Locale;
 import java.util.TimeZone;
 
 
@@ -99,8 +106,13 @@ public class DEROutputStream extends ByteArrayOutputStream implements DEREncoder
      *              01 04". Notice that the tag is A1 and not 81, this is because with explicit tagging the form is
      *              always constructed.
      * @param value original value being implicitly tagged
-     */  
+     * @throws IllegalArgumentException if the value is empty
+     */
     public void writeImplicit(byte tag, DEROutputStream value) {
+        if (value.count < 1) {
+            throw new IllegalArgumentException("The value has no tag to replace!");
+        }
+
         write(tag);
         write(value.buf, 1, value.count - 1);
     }
@@ -406,10 +418,18 @@ public class DEROutputStream extends ByteArrayOutputStream implements DEREncoder
      * @param s the string to write
      * @param stringTag one of the DER string tags that indicate which encoding should be used to write the string out.
      * @param enc the name of the encoder that should be used corresponding to the above tag.
-     * @throws IOException In case of a data eror 
+     * @throws IOException In case of a character which can not be encoded
      */
     private void writeString(String s, byte stringTag, String enc) throws IOException {
-        byte[] data = s.getBytes(enc);
+        ByteBuffer encoded;
+        try {
+            // a new encoder reports invalid characters, String.getBytes would replace them
+            encoded = Charset.forName(enc).newEncoder().encode(CharBuffer.wrap(s));
+        } catch (CharacterCodingException e) {
+            throw new IOException("The string contains a character which can not be encoded as " + enc + "!", e);
+        }
+        byte[] data = new byte[encoded.remaining()];
+        encoded.get(data);
 
         write(stringTag);
         putLength(data.length);
@@ -422,14 +442,21 @@ public class DEROutputStream extends ByteArrayOutputStream implements DEREncoder
      *
      * <P>YYMMDDhhmmss{Z|+hhmm|-hhmm} ... emits only using Zulu time
      * and with seconds (even if seconds=0) as per RFC 2459.
-     * @param d the date
-     * @exception IOException in case of error 
+     * @param d the date, its year must be between 1950 and 2049 (RFC 5280)
+     * @exception IOException in case of error or if the year can not be represented
      */
     public void putUTCTime(Date d) throws IOException {
         // * Format the date.
         TimeZone tz = TimeZone.getTimeZone("GMT");
+        GregorianCalendar cal = new GregorianCalendar(tz, Locale.ROOT);
+        cal.setTime(d);
+        int year = cal.get(Calendar.YEAR);
+        if (cal.get(Calendar.ERA) != GregorianCalendar.AD || year < 1950 || year > 2049) {
+            throw new IOException("The year of an UTC time must be between 1950 and 2049!");
+        }
+
         String pattern = "yyMMddHHmmss'Z'";
-        SimpleDateFormat sdf = new SimpleDateFormat(pattern);
+        SimpleDateFormat sdf = new SimpleDateFormat(pattern, Locale.ROOT);
         sdf.setTimeZone(tz);
         byte[] utc = (sdf.format(d)).getBytes();
 
@@ -451,7 +478,7 @@ public class DEROutputStream extends ByteArrayOutputStream implements DEREncoder
         // Format the date.
         TimeZone tz = TimeZone.getTimeZone("GMT");
         String pattern = "yyyyMMddHHmmss'Z'";
-        SimpleDateFormat sdf = new SimpleDateFormat(pattern);
+        SimpleDateFormat sdf = new SimpleDateFormat(pattern, Locale.ROOT);
 
         sdf.setTimeZone(tz);
         byte[] gt = (sdf.format(d)).getBytes();

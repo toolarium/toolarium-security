@@ -70,18 +70,21 @@ public class SecurityManagerProviderImpl implements ISecurityManagerProvider {
      * 
      * @param keyStore The key store
      * @param storePassword the store password
-     * @return The key managers in the given key store
+     * @return The key managers in the given key store, empty if there is no key store
      * @throws GeneralSecurityException if the key store could not be loaded
      */
     protected KeyManager[] createKeyManager(final KeyStore keyStore, final ISecuredSecretValue storePassword) throws GeneralSecurityException {
+        if (keyStore == null) {
+            // e.g. a client without an own certificate
+            return new KeyManager[0];
+        }
+
         try {
             KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-            if (keyStore != null) {
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("Initialize key manager factory by [{}] of type {}...", keyStore, KeyManagerFactory.getDefaultAlgorithm());
-                }
-                withSecret(storePassword, chars -> keyManagerFactory.init(keyStore, chars));
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Initialize key manager factory by [{}] of type {}...", keyStore, KeyManagerFactory.getDefaultAlgorithm());
             }
+            withSecret(storePassword, chars -> keyManagerFactory.init(keyStore, chars));
             
             return keyManagerFactory.getKeyManagers();
         } catch (GeneralSecurityException ex) {

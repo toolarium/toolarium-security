@@ -165,6 +165,7 @@ public class DERIndefLenConverter {
             return curLen;
         }
         
+        final int lengthPos = dataPos;
         int lenByte = data[dataPos++] & 0xff;
 
         if (isIndefinite(lenByte)) {
@@ -198,6 +199,14 @@ public class DERIndefLenConverter {
         // otherwise parseValue could move dataPos backwards and loop forever
         if (curLen < 0 || curLen > (dataSize - dataPos)) {
             throw new IOException("Invalid length: " + curLen);
+        }
+
+        // the length is written in its shortest form: a longer original form makes the result and the enclosing section shorter
+        int lengthDifference = getLengthBytes(curLen).length - (dataPos - lengthPos);
+        numOfTotalLenBytes += lengthDifference;
+        int[] enclosingSection = openSections.peek();
+        if (enclosingSection != null) {
+            enclosingSection[1] += lengthDifference;
         }
 
         return curLen;

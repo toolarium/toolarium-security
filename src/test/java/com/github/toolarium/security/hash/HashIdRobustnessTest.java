@@ -8,8 +8,11 @@ package com.github.toolarium.security.hash;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 
@@ -64,6 +67,48 @@ public class HashIdRobustnessTest {
 
 
     /**
+     * A very long hash is rejected without decoding it, otherwise it would block the caller for minutes
+     */
+    @Test
+    public void testTooLongHash() {
+        HashId hashId = HashId.createHashId("this is my salt");
+
+        // numbers which are divided by the separator S
+        String part = hashId.getAlphabet().substring(0, 12) + "S";
+        StringBuilder hash = new StringBuilder();
+        while (hash.length() < 100000) {
+            hash.append(part);
+        }
+        assertEquals(0, assertTimeoutPreemptively(Duration.ofSeconds(5), () -> hashId.decrypt(hash.toString())).length);
+
+        // a long hash below the limit is still decoded, a longer one is not
+        long[] numbers = new long[60];
+        Arrays.fill(numbers, Long.MAX_VALUE);
+        assertArrayEquals(numbers, hashId.decrypt(hashId.encrypt(numbers)));
+        long[] tooManyNumbers = new long[200];
+        Arrays.fill(tooManyNumbers, Long.MAX_VALUE);
+        String longHash = hashId.encrypt(tooManyNumbers);
+        assertEquals(0, hashId.decrypt(longHash).length);
+
+        // with an own limit
+        assertArrayEquals(tooManyNumbers, hashId.decrypt(longHash, longHash.length()));
+        assertEquals(0, hashId.decrypt(longHash, longHash.length() - 1).length);
+    }
+
+
+    /**
+     * A larger minimum hash length raises the length limit
+     */
+    @Test
+    public void testLargeMinHashLength() {
+        HashId hashId = HashId.createHashId("this is my salt", 1500);
+        String hash = hashId.encrypt(5L);
+        assertEquals(1500, hash.length());
+        assertArrayEquals(new long[] {5L}, hashId.decrypt(hash));
+    }
+
+
+    /**
      * Invalid hashes are decoded to an empty array instead of throwing an exception
      */
     @Test
@@ -72,5 +117,16 @@ public class HashIdRobustnessTest {
         assertEquals(0, hashId.decrypt("!!!!").length);
         assertEquals(0, hashId.decrypt("").length);
         assertEquals(0, hashId.decrypt(null).length);
+    }
+
+
+    /**
+     * An alphabet with a space is rejected: the space is the internal placeholder
+     */
+    @Test
+    public void testAlphabetWithSpace() {
+        assertThrows(IllegalArgumentException.class, () -> HashId.createHashId("", 0, "abc "));
+        assertThrows(IllegalArgumentException.class, () -> HashId.createHashId("", 0, "ab cdefgh"));
+        assertArrayEquals(new long[] {1, 2}, HashId.createHashId("", 0, "abcdefgh").decrypt(HashId.createHashId("", 0, "abcdefgh").encrypt(1, 2)));
     }
 }

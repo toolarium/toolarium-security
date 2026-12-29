@@ -9,6 +9,9 @@ import com.github.toolarium.security.keystore.ISecurityManagerProvider;
 import com.github.toolarium.security.ssl.impl.RestrictedSSLContext;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import org.slf4j.Logger;
@@ -53,6 +56,8 @@ public final class SSLContextFactory {
 
     private static final String[] DEFAULT_RECOMMENDED_CIPHER_SUITES = RECOMMENDED_CIPHER_SUITES.clone();
     private static final Logger LOG = LoggerFactory.getLogger(SSLContextFactory.class);
+    private static final String NO_SUPPORTED_CIPHER_SUITE = "Neither the given nor the recommended cipher suites are supported by the JVM: ";
+    private static final Set<String> WARNED_CIPHER_SUITES = ConcurrentHashMap.newKeySet();
     private final SecureRandom secureRandom;
 
     /**
@@ -128,26 +133,30 @@ public final class SSLContextFactory {
      * The returned context ({@link RestrictedSSLContext}) enables only the supported suites on every
      * {@link SSLEngine}, {@link javax.net.ssl.SSLSocket} and {@link javax.net.ssl.SSLServerSocket}
      * it creates and in its default {@link javax.net.ssl.SSLParameters}. If none of the suites is
-     * supported, a warning is logged and the JVM defaults apply.</p>
+     * supported, a warning is logged and the recommended suites ({@link #getRecommendedCipherSuites()}) are used.</p>
      *
      * @param securityManagerProvider the security manager provider
      * @param allowedCipherSuites the cipher suites to allow, or empty/null for JVM defaults
      * @return the SSL context
-     * @throws GeneralSecurityException if the security key access was not successful
+     * @throws GeneralSecurityException if the security key access was not successful or neither the given nor the recommended cipher suites are supported
      */
     public SSLContext createSslContext(ISecurityManagerProvider securityManagerProvider, String... allowedCipherSuites) throws GeneralSecurityException {
+        if (securityManagerProvider == null) {
+            throw new GeneralSecurityException("Invalid security manager provider (null)!");
+        }
+
         // "TLS" lets the JVM negotiate TLS 1.3 (preferred) or TLS 1.2 as fallback.
         // TLS 1.0/1.1 are disabled by default in JDK 8u291+ and JDK 11+.
         SSLContext sslContext = SSLContext.getInstance("TLS");
         sslContext.init(securityManagerProvider.getKeyManagers(), securityManagerProvider.getTrustManagers(), secureRandom);
 
         if (allowedCipherSuites != null && allowedCipherSuites.length > 0) {
-            String[] cipherSuites = filterSupportedCipherSuites(sslContext.getSupportedSSLParameters().getCipherSuites(), allowedCipherSuites);
-            if (cipherSuites.length > 0) {
-                return new RestrictedSSLContext(sslContext, cipherSuites);
+            String[] cipherSuites = selectCipherSuites(sslContext.getSupportedSSLParameters().getCipherSuites(), allowedCipherSuites);
+            if (cipherSuites.length == 0) {
+                throw new GeneralSecurityException(NO_SUPPORTED_CIPHER_SUITE + Arrays.toString(allowedCipherSuites));
             }
 
-            LOG.warn("None of the allowed cipher suites is supported by the JVM, the JVM default cipher suites are used.");
+            return new RestrictedSSLContext(sslContext, cipherSuites);
         }
 
         return sslContext;
@@ -157,20 +166,42 @@ public final class SSLContextFactory {
     /**
      * Apply the given cipher suites to an {@link SSLEngine}, restricting it to only those
      * suites that are both requested and supported. Unsupported suites are logged and skipped.
-     * If {@code allowedCipherSuites} is empty the engine's enabled suites are left unchanged.
+     * If {@code allowedCipherSuites} is empty the engine's enabled suites are left unchanged. If none of the suites
+     * is supported, a warning is logged and the recommended suites ({@link #getRecommendedCipherSuites()}) are enabled.
      *
      * @param engine the SSL engine to configure
      * @param allowedCipherSuites the cipher suites to enable
+     * @throws IllegalArgumentException if neither the given nor the recommended cipher suites are supported
      */
     public void applyCipherSuites(SSLEngine engine, String... allowedCipherSuites) {
         if (engine == null || allowedCipherSuites == null || allowedCipherSuites.length == 0) {
             return;
         }
 
-        String[] enabled = filterSupportedCipherSuites(engine.getSupportedCipherSuites(), allowedCipherSuites);
-        if (enabled.length > 0) {
-            engine.setEnabledCipherSuites(enabled);
+        String[] enabled = selectCipherSuites(engine.getSupportedCipherSuites(), allowedCipherSuites);
+        if (enabled.length == 0) {
+            throw new IllegalArgumentException(NO_SUPPORTED_CIPHER_SUITE + Arrays.toString(allowedCipherSuites));
         }
+
+        engine.setEnabledCipherSuites(enabled);
+    }
+
+
+    /**
+     * Select the cipher suites to enable: the given ones which are supported. If there are none, the recommended ones are
+     * used, because the JVM defaults would remove the restriction.
+     *
+     * @param supportedCipherSuites the supported cipher suites
+     * @param allowedCipherSuites the given cipher suites
+     * @return the cipher suites to enable or an empty array if the recommended ones are not supported either
+     */
+    private String[] selectCipherSuites(String[] supportedCipherSuites, String... allowedCipherSuites) {
+        String[] result = filterSupportedCipherSuites(supportedCipherSuites, allowedCipherSuites);
+        if (result.length == 0) {
+            LOG.warn("None of the given cipher suites {} is supported by the JVM, the recommended cipher suites are used instead.", Arrays.toString(allowedCipherSuites));
+            result = filterSupportedCipherSuites(supportedCipherSuites, getRecommendedCipherSuites());
+        }
+        return result;
     }
 
 
@@ -187,7 +218,8 @@ public final class SSLContextFactory {
         for (String suite : allowedCipherSuites) {
             if (supported.contains(suite)) {
                 enabled.add(suite);
-            } else {
+            } else if (suite == null || WARNED_CIPHER_SUITES.add(suite)) {
+                // only one warning per cipher suite and not for every connection
                 LOG.warn("Cipher suite not supported by JVM, skipping: {}", suite);
             }
         }

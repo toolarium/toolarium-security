@@ -52,5 +52,6 @@ public class ChallengeResponseFindingsTest {
         byte[] malformed = "not*valid*base64!".getBytes(StandardCharsets.US_ASCII);
         assertThrows(GeneralSecurityException.class, () -> util.checkResponse(ALGORITHM, keyPair.getPublic(), challenge, malformed));
         assertThrows(GeneralSecurityException.class, () -> util.checkResponse(ALGORITHM, keyPair.getPublic(), malformed, response));
+        assertThrows(GeneralSecurityException.class, () -> util.generateResponse(ALGORITHM, keyPair.getPrivate(), malformed));
     }
 }

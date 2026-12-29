@@ -48,7 +48,7 @@ public interface IKeyConverter {
     /**
      * Generates a KeyPair containing a Private- and PublicKey
      * 
-     * @param algorithm the algorithm like: SHA1withRSA, SHA1withDSA, RSA...
+     * @param algorithm the algorithm of the key: RSA, DSA or EC
      * @param keySize the size of the key
      * @return the created KeyPair
      * @throws GeneralSecurityException in case of error
@@ -143,6 +143,7 @@ public interface IKeyConverter {
      *
      * @param privateKey the private key to format
      * @return the well formed certificate
+     * @throws IllegalArgumentException if the key can not be exported, e.g. because it is stored in a hardware module
      */
     String formatPrivateKey(PrivateKey privateKey);
 

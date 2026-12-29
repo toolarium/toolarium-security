@@ -96,7 +96,7 @@ public final class CryptoHashUtil {
      * Creates an SHA-512 message digest for the given input.
      * 
      * @param in the input
-     * @return the SHA-256 message digest for the input
+     * @return the SHA-512 message digest for the input
      * @throws GeneralSecurityException in case of error
      */
     public byte[] sha512(byte[] in) throws GeneralSecurityException {
@@ -153,15 +153,47 @@ public final class CryptoHashUtil {
     
     
     /**
-     * Creates an message digest of the given algorithm for the given input
-     * 
-     * @param provider the provider to use
+     * Creates a HmacSHA256 of the given input as hexadecimal text. Use {@link #createHmac(String, byte[], byte[])} to get
+     * the raw bytes, e.g. to compare it with the HMAC of another system.
+     *
+     * @param provider the provider to use or null
      * @param inputKey the key
      * @param in the input message
-     * @return the message digest 
+     * @return the HMAC as lower case hexadecimal text (64 ASCII characters as bytes), not the raw bytes
      * @throws GeneralSecurityException in case of error
      */
     public byte[] createHashWithKey(String provider, byte[] inputKey, byte[] in)  throws GeneralSecurityException {
+        byte[] hash = createHmac(provider, inputKey, in);
+
+        // return a hexadecimal string representation of the HMAC
+        byte[] hexadecimals = new byte[hash.length * 2];
+        for (int i = 0; i < hash.length; ++i) {
+            for (int j = 0; j < 2; ++j) {
+                int value = (hash[i] >> (4 - 4 * j)) & 0xf;
+                char base = '0';
+                if (value >= 10) {
+                    base = ('a' - 10);
+                }
+
+                hexadecimals[i * 2 + j] = (byte) (base + value);
+            }
+        }
+
+        return hexadecimals;
+    }
+
+
+    /**
+     * Creates a HmacSHA256 of the given input. To compare it with a received HMAC use
+     * {@link java.security.MessageDigest#isEqual(byte[], byte[])}.
+     *
+     * @param provider the provider to use or null
+     * @param inputKey the key
+     * @param in the input message
+     * @return the raw bytes of the HMAC (32 bytes)
+     * @throws GeneralSecurityException in case of error
+     */
+    public byte[] createHmac(String provider, byte[] inputKey, byte[] in) throws GeneralSecurityException {
         if (in == null) {
             throw new GeneralSecurityException("Invalid input data!");
         }
@@ -184,22 +216,6 @@ public final class CryptoHashUtil {
 
         SecretKeySpec keySpec = new SecretKeySpec(inputKey, macAlgorithm);
         mac.init(keySpec);
-        byte[] hash = mac.doFinal(in);
-
-        // return a hexadecimal string representation of the HMAC
-        byte[] hexadecimals = new byte[hash.length * 2];
-        for (int i = 0; i < hash.length; ++i) {
-            for (int j = 0; j < 2; ++j) {
-                int value = (hash[i] >> (4 - 4 * j)) & 0xf;
-                char base = '0';
-                if (value >= 10) {
-                    base = ('a' - 10);
-                }
-
-                hexadecimals[i * 2 + j] = (byte) (base + value);
-            }
-        }
-
-        return hexadecimals;
+        return mac.doFinal(in);
     }
 }

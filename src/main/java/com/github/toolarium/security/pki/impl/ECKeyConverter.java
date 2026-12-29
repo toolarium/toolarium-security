@@ -9,9 +9,18 @@ import com.github.toolarium.security.pki.IKeyConverter;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
+import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.Arrays;
+import java.util.Base64;
+import org.bouncycastle.asn1.ASN1OctetString;
+import org.bouncycastle.asn1.ASN1Sequence;
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
+import org.bouncycastle.asn1.sec.ECPrivateKey;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 
 
 /**
@@ -31,6 +40,12 @@ public class ECKeyConverter extends AbstractKeyConverter {
 
     /** the private EC key certificate end */
     public static final String PRIVATE_EC_KEY_END = "-----END EC PRIVATE KEY-----";
+
+    /** the EC parameters start: OpenSSL writes this block with the name of the curve in front of the private key */
+    public static final String EC_PARAMETERS_START = "-----BEGIN EC PARAMETERS-----";
+
+    /** the EC parameters end */
+    public static final String EC_PARAMETERS_END = "-----END EC PARAMETERS-----";
 
     
     /**
@@ -69,6 +84,70 @@ public class ECKeyConverter extends AbstractKeyConverter {
 
         KeyFactory kf = getKeyFactory();
         return kf.generatePublic(spec);
+    }
+
+
+    /**
+     * The private key can be in the PKCS#8 or in the SEC1 format (<code>openssl ecparam -genkey</code>), a preceding block
+     * with the parameters is ignored.
+     *
+     * @see com.github.toolarium.security.pki.IKeyConverter#getPrivateKey(java.lang.String)
+     */
+    @Override
+    public PrivateKey getPrivateKey(String content) throws GeneralSecurityException {
+        if (content == null || content.length() == 0) {
+            return null;
+        }
+
+        String data = content;
+        int end = data.indexOf(EC_PARAMETERS_END);
+        if (data.contains(EC_PARAMETERS_START) && end >= 0) {
+            data = data.substring(end + EC_PARAMETERS_END.length());
+        }
+
+        String pkcs8 = convertSec1(data);
+        if (pkcs8 != null) {
+            data = pkcs8;
+        }
+        return super.getPrivateKey(data);
+    }
+
+
+    /**
+     * Convert a private key in the SEC1 format to PKCS#8.
+     *
+     * @param content the private key
+     * @return the base64 encoded PKCS#8 key or null if the content is not in the SEC1 format
+     * @throws InvalidKeySpecException if the key does not contain its curve
+     */
+    private String convertSec1(String content) throws InvalidKeySpecException {
+        byte[] decoded = null;
+        byte[] encoded = null;
+        try {
+            decoded = Base64.getDecoder().decode(normalizePKCS8(content));
+            ASN1Sequence sequence = ASN1Sequence.getInstance(decoded);
+            if (sequence.size() < 2 || !(sequence.getObjectAt(1) instanceof ASN1OctetString)) {
+                return null;
+            }
+
+            ECPrivateKey key = ECPrivateKey.getInstance(sequence);
+            if (key.getParametersObject() == null) {
+                throw new InvalidKeySpecException("Invalid EC private key: the key in the SEC1 format does not contain its curve!");
+            }
+
+            encoded = new PrivateKeyInfo(new AlgorithmIdentifier(X9ObjectIdentifiers.id_ecPublicKey, key.getParametersObject()), key).getEncoded();
+            return Base64.getEncoder().encodeToString(encoded);
+        } catch (IOException | RuntimeException e) {
+            // no SEC1 key: the caller reads it as PKCS#8 and reports the error
+            return null;
+        } finally {
+            if (decoded != null) {
+                Arrays.fill(decoded, (byte) 0);
+            }
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
+        }
     }
 
 

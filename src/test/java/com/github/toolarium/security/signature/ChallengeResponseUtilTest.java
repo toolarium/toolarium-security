@@ -7,13 +7,17 @@ package com.github.toolarium.security.signature;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.toolarium.security.pki.util.PKIUtil;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.Security;
+import java.util.Base64;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 
 
@@ -38,6 +42,15 @@ public class ChallengeResponseUtilTest {
      */
     public ChallengeResponseUtilTest() {
         // NOP
+    }
+
+
+    /**
+     * Remove the provider, so other tests do not depend on it.
+     */
+    @AfterAll
+    public static void removeProvider() {
+        Security.removeProvider(BC);
     }
 
 
@@ -118,10 +131,10 @@ public class ChallengeResponseUtilTest {
     @Test
     public void testRSA2048() throws GeneralSecurityException {
         Security.addProvider(new BouncyCastleProvider());
-        doChallengeResponse(BC, RSA, 2024, SHA256WITH_RSA, 32);
-        doChallengeResponse(BC, RSA, 2024, SHA256WITH_RSA, 64);
-        doChallengeResponse(BC, RSA, 2024, SHA256WITH_RSA, 128);
-        doChallengeResponse(BC, RSA, 2024, SHA256WITH_RSA, 256);
+        doChallengeResponse(BC, RSA, 2048, SHA256WITH_RSA, 32);
+        doChallengeResponse(BC, RSA, 2048, SHA256WITH_RSA, 64);
+        doChallengeResponse(BC, RSA, 2048, SHA256WITH_RSA, 128);
+        doChallengeResponse(BC, RSA, 2048, SHA256WITH_RSA, 256);
     }
 
     
@@ -140,6 +153,30 @@ public class ChallengeResponseUtilTest {
     }
 
     
+    /**
+     * A challenge which is a readable text (e.g. the content of a JWT) is not signed, other data is.
+     *
+     * @throws GeneralSecurityException occurs, if the test contains errors.
+     */
+    @Test
+    public void testReadableTextIsNotSigned() throws GeneralSecurityException {
+        KeyPair keyPair = PKIUtil.getInstance().generateKeyPair(RSA, 2048);
+        for (String text : new String[] {"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9", "{\r\n \"amount\": 1000\r\n}", "1234567890123456"}) {
+            byte[] challenge = Base64.getEncoder().encode(text.getBytes(StandardCharsets.US_ASCII));
+            assertThrows(GeneralSecurityException.class, () -> ChallengeResponseUtil.getInstance().generateResponse(SHA256WITH_RSA, keyPair.getPrivate(), challenge));
+        }
+
+        // too short to be detected, or with a single byte which is no text
+        byte[] binary = "eyJhbGciOiJSUzI1NiJ9".getBytes(StandardCharsets.US_ASCII);
+        binary[binary.length - 1] = (byte) 0x80;
+        for (byte[] data : new byte[][] {"123456789012345".getBytes(StandardCharsets.US_ASCII), binary}) {
+            byte[] challenge = Base64.getEncoder().encode(data);
+            byte[] response = ChallengeResponseUtil.getInstance().generateResponse(SHA256WITH_RSA, keyPair.getPrivate(), challenge);
+            assertTrue(ChallengeResponseUtil.getInstance().checkResponse(SHA256WITH_RSA, keyPair.getPublic(), challenge, response));
+        }
+    }
+
+
     /**
      * Test the challenge response
      *

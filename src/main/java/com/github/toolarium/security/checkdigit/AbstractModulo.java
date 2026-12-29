@@ -38,11 +38,28 @@ public abstract class AbstractModulo<T> implements IModulo<T> {
 
         String orgData = data.trim();
         String dataToTest = orgData.substring(0, orgData.length() - 1);
-        String modulo = "" + createCheckDigit(dataToTest);
-        if (modulo.equals(orgData.substring(orgData.length() - 1))) {
-            return true;
+        if (!containsDigit(dataToTest)) {
+            return false;
         }
 
+        // the check digit X of modulo 11 is also accepted in lower case
+        String modulo = "" + createCheckDigit(dataToTest);
+        return modulo.equalsIgnoreCase(orgData.substring(orgData.length() - 1));
+    }
+
+
+    /**
+     * Check if the data contains at least one digit.
+     *
+     * @param data the data
+     * @return true if it contains a digit
+     */
+    private boolean containsDigit(String data) {
+        for (char c : data.toCharArray()) {
+            if (Character.isDigit(c)) {
+                return true;
+            }
+        }
         return false;
     }
 

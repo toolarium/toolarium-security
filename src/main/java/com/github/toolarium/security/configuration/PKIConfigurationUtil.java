@@ -8,6 +8,7 @@ package com.github.toolarium.security.configuration;
 import com.github.toolarium.security.certificate.CertificateUtilFactory;
 import com.github.toolarium.security.keystore.util.KeyStoreUtil;
 import com.github.toolarium.security.pki.KeyConverterFactory;
+import com.github.toolarium.security.pki.impl.ECKeyConverter;
 import com.github.toolarium.security.pki.util.PKIUtil;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -46,6 +47,7 @@ public final class PKIConfigurationUtil {
     private static final String TRUST_MANAGER_ALGORITHM_PROPERTY = "toolarium.security.trustManagerAlgorithm";
     private static final String START_CERTIFICATE = "-----BEGIN";
     private static final String END_CERTIFICATE_KEY = "CERTIFICATE-----";
+    private static final String END_PKCS7 = "PKCS7-----";
     private static final String END_PRIVATE_KEY = "PRIVATE KEY-----";
     private static final String END_PUBLIC_KEY = "PUBLIC KEY-----";
     private static final String ENCRYPTED = "ENCRYPTED";
@@ -86,9 +88,11 @@ public final class PKIConfigurationUtil {
     /**
      * Add a certificate into a key-store
      * 
-     * @param alias the alias. If there are multiple certificates the index number will be added to the alias, e.g. alias0, alias1... 
+     * @param alias the alias. The index number is always added to the alias, also for a single certificate, e.g. alias0, alias1...
      * @param certificate the certificate, a PKCS#7 (with base64 encoded) X509 certificates, which are each bounded at the 
      *        beginning by <code>-----BEGIN CERTIFICATE-----</code>, and bounded at the end by <code>-----END CERTIFICATE-----</code>.
+     *        The valid certificates come first (sorted by their expiration), then the ones which are not yet valid (sorted by
+     *        their start); this is the order of the index numbers. Expired certificates are not added.
      * @return the key-store with added certificate
      * @throws GeneralSecurityException In case of general security exception
      */
@@ -111,7 +115,10 @@ public final class PKIConfigurationUtil {
             List<X509Certificate> list = new ArrayList<X509Certificate>();
             list.addAll(CertificateUtilFactory.getInstance().getFilter().filterValid(Arrays.asList(certificateChain)));
             list.addAll(CertificateUtilFactory.getInstance().getFilter().filterNotYedValid(Arrays.asList(certificateChain)));
-        
+            for (X509Certificate expiredCertificate : CertificateUtilFactory.getInstance().getFilter().filterExpired(Arrays.asList(certificateChain))) {
+                LOG.warn("Expired certificate [{}] (expired {}) is not added to the key store (alias {}).", expiredCertificate.getSubjectX500Principal().getName().replaceAll("[\\r\\n]+", " "), expiredCertificate.getNotAfter(), alias);
+            }
+
             for (int i = 0; i < list.size(); i++) {
                 // add the key manager store in the store
                 keyStore.setCertificateEntry(alias + i, list.get(i));
@@ -128,7 +135,7 @@ public final class PKIConfigurationUtil {
     /**
      * Add a certificate into the default trust store
      *
-     * @param alias the alias. If there are multiple certificates the index number will be added to the alias, e.g. alias0, alias1... 
+     * @param alias the alias. The index number is always added to the alias, also for a single certificate, e.g. alias0, alias1...
      * @param certificate the certificate, a PKCS#7 (with base64 encoded) X509 certificates, which are each bounded at the 
      *        beginning by <code>-----BEGIN CERTIFICATE-----</code>, and bounded at the end by <code>-----END CERTIFICATE-----</code>.
      * @return the trust key-store with added certificate
@@ -154,7 +161,7 @@ public final class PKIConfigurationUtil {
     /**
      * Add a certificate into the default trust store and return the trust manager.
      *
-     * @param alias the alias. If there are multiple certificates the index number will be added to the alias, e.g. alias0, alias1... 
+     * @param alias the alias. The index number is always added to the alias, also for a single certificate, e.g. alias0, alias1...
      * @param certificate the certificate, a PKCS#7 (with base64 encoded) X509 certificates, which are each bounded at the 
      *        beginning by <code>-----BEGIN CERTIFICATE-----</code>, and bounded at the end by <code>-----END CERTIFICATE-----</code>.
      * @return the trust key-store with added certificate
@@ -202,6 +209,12 @@ public final class PKIConfigurationUtil {
 
         String keyType = intputKeyType;
         String privateKeyString = inputPrivateKeyString.trim();
+        int parametersEnd = privateKeyString.indexOf(ECKeyConverter.EC_PARAMETERS_END);
+        if (privateKeyString.startsWith(ECKeyConverter.EC_PARAMETERS_START) && parametersEnd >= 0) {
+            // OpenSSL writes the parameters in front of the EC private key, the key contains them too
+            privateKeyString = privateKeyString.substring(parametersEnd + ECKeyConverter.EC_PARAMETERS_END.length()).trim();
+        }
+
         if (privateKeyString.startsWith(START_CERTIFICATE)) {
             int idx = findHeaderEnd(privateKeyString, END_PRIVATE_KEY);
             if (idx < 0) {
@@ -438,8 +451,7 @@ public final class PKIConfigurationUtil {
         
         String certificate = inputCertificate.trim();
         if (certificate.startsWith(START_CERTIFICATE)) {
-            int idx = certificate.indexOf(END_CERTIFICATE_KEY, START_CERTIFICATE.length());
-            if (idx < 0) {
+            if (certificate.indexOf(END_CERTIFICATE_KEY, START_CERTIFICATE.length()) < 0 && certificate.indexOf(END_PKCS7, START_CERTIFICATE.length()) < 0) {
                 throw new GeneralSecurityException("Invalid certificate!");
             }
         }

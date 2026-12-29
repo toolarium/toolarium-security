@@ -6,6 +6,12 @@
 apply from: "https://raw.githubusercontent.com/toolarium/common-gradle-build/master/gradle/common.gradle"
 
 
+/***************************************************************************************
+ * define the main class name
+ ***************************************************************************************/
+ext.mainClassName="com.github.toolarium.security.test.JavaSecurityTester"
+
+
 /****************************************************************************************
  * Suppress obsolete source/target warnings when compiling with a newer JDK
  ****************************************************************************************/
@@ -15,15 +21,24 @@ tasks.withType(JavaCompile) {
 
 
 /****************************************************************************************
+ * The library runs on Java 8: only its API can be used in the production code (the tests need Java 11)
+ ****************************************************************************************/
+tasks.named('compileJava') {
+    options.release = 8
+}
+
+
+/****************************************************************************************
  * Define project dependencies
  ****************************************************************************************/
 dependencies {
 
-    implementation "com.github.toolarium:toolarium-common:1.2.1"
+    // part of the public API, e.g. ISecuredSecretValue
+    api "com.github.toolarium:toolarium-common:1.3.0"
 
     // security library
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.86'
-    implementation 'org.bouncycastle:bcpkix-jdk18on:1.86'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    implementation 'org.bouncycastle:bcpkix-jdk18on:1.87'
 
     // logging
     implementation "org.slf4j:slf4j-api:${commonGradleSlf4jApiVersion}"

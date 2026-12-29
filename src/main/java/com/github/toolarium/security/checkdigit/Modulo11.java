@@ -7,7 +7,10 @@ package com.github.toolarium.security.checkdigit;
 
 /**
  * Implements the modulo 11.
- * 
+ *
+ * <p><strong>Note:</strong> the check digit protects numbers with up to 10 digits. In longer numbers the digits at the
+ * positions 11, 22, 33, ... (from the left) have the weight 0: an error in one of them is not detected.</p>
+ *
  * @author patrick
  */
 public final class Modulo11 extends AbstractModulo<String> {

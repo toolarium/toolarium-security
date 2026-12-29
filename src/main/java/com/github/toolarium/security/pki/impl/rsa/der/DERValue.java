@@ -51,7 +51,7 @@ public class DERValue {
     public static final byte tag_Enumerated = 0x0A;
 
     /** Tag value indicating an ASN.1 "UTF8String" value. */
-    public static final byte tag_UTF8String = 0x12;
+    public static final byte tag_UTF8String = 0x0C;
 
     /** Tag value including a "printable" string */
     public static final byte tag_PrintableString = 0x13;
@@ -120,6 +120,7 @@ public class DERValue {
      * Creates a PrintableString DER value from a string
      * 
      * @param value the value
+     * @throws IllegalArgumentException if the value contains a non ASCII character
      */
     public DERValue(String value) {
         tag = tag_PrintableString;
@@ -129,6 +130,9 @@ public class DERValue {
         byte[] buf = new byte[length];
 
         for (i = 0; i < length; i++) {
+            if (value.charAt(i) > 0x7F) {
+                throw new IllegalArgumentException("Invalid non ASCII character at position " + i + "!");
+            }
             buf[i] = (byte) value.charAt(i);
         }
         
@@ -163,8 +167,8 @@ public class DERValue {
         // xxx must also parse BER-encoded constructed values such as sequences, sets...
         DERInputBuffer in = i;
 
-        int startPosition = in.getPosition();
-        tag = (byte)in.read();
+        final int startPosition = in.getPosition();
+        tag = readTag(in);
         length = DERInputStream.getLength(in);
         if (length == -1) { // indefinite length encoding found
             if (startPosition != in.getMarkPosition()) {
@@ -186,6 +190,10 @@ public class DERValue {
             }
             
             length = DERInputStream.getLength(in);
+            if (in.available() != length) {
+                // the caller would lose the following elements without notice
+                throw new IOException("Additional data after an indefinite length encoding is not supported");
+            }
         }
 
         buffer = in.dup();
@@ -288,7 +296,7 @@ public class DERValue {
      */
     private void init(boolean fullyBuffered, InputStream i) throws IOException {
         InputStream in = i;
-        tag = (byte) in.read();
+        tag = readTag(in);
         byte lenByte = (byte) in.read();
 
         length = DERInputStream.getLength((lenByte & 0xff), in);
@@ -318,6 +326,9 @@ public class DERValue {
             }
             
             length = DERInputStream.getLength(in);
+            if (in.available() != length) {
+                throw new IOException("Additional data after an indefinite length encoding is not supported");
+            }
         }
 
         if (length == 0) {
@@ -330,14 +341,40 @@ public class DERValue {
             throw new IOException("Extra data given to DERValue constructor");
         }
         
-        byte[] bytes = new byte[length];
-
-        // n.b. readFully not needed in normal fullyBuffered case
-        DataInputStream dis = new DataInputStream(in);
-
-        dis.readFully(bytes);
-        buffer = new DERInputBuffer(bytes);
+        // the length is not verified yet: the memory is only used for data which is really available
+        ByteArrayOutputStream content = new ByteArrayOutputStream(Math.min(length, 4096));
+        byte[] block = new byte[Math.min(length, 4096)];
+        int remaining = length;
+        while (remaining > 0) {
+            int count = in.read(block, 0, Math.min(block.length, remaining));
+            if (count < 0) {
+                throw new IOException("DER input, length " + length + " exceeds the available data");
+            }
+            content.write(block, 0, count);
+            remaining -= count;
+        }
+        buffer = new DERInputBuffer(content.toByteArray());
         data = new DERInputStream(buffer);
+    }
+
+
+    /**
+     * Read a tag. Tags with several bytes are not supported and would be misread.
+     *
+     * @param in the input stream
+     * @return the tag
+     * @throws IOException if there is no data or the tag has several bytes
+     */
+    private static byte readTag(InputStream in) throws IOException {
+        int value = in.read();
+        if (value < 0) {
+            throw new IOException("DER input, unexpected end of data");
+        }
+
+        if ((value & 0x1f) == 0x1f) {
+            throw new IOException("DER tags with more than one byte are not supported");
+        }
+        return (byte) value;
     }
 
 

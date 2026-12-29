@@ -176,7 +176,7 @@ public class DERInputBuffer extends ByteArrayInputStream implements Cloneable {
      * @throws IOException In case of missing data
      */
     public void truncate(int len) throws IOException {
-        if (len > available()) {
+        if (len < 0 || len > available()) {
             throw new IOException("insufficient data");
         }
         count = pos + len;
@@ -185,6 +185,7 @@ public class DERInputBuffer extends ByteArrayInputStream implements Cloneable {
     
     /**
      * Returns the unsigned integer which takes up the specified number of bytes in this buffer.
+     * The sign is ignored: an integer which is encoded as negative number is returned as positive number.
      * 
      * @param l the length
      * @return the integer
@@ -249,10 +250,11 @@ public class DERInputBuffer extends ByteArrayInputStream implements Cloneable {
     /**
      * Returns the bit string which takes up the rest of this buffer. The bit string need not be byte-aligned.
      * 
-     * @return the bit array
+     * @return the bit array or null if there is no valid bit string
      */
     public BitArray getUnalignedBitString() {
-        if (pos >= count) {
+        // the first byte contains the number of unused bits of the last byte
+        if (pos >= count || buf[pos] < 0 || buf[pos] > 7 || (count - pos == 1 && buf[pos] != 0)) {
             return null;
         }
 

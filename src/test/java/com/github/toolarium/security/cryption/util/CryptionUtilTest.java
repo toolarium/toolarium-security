@@ -5,11 +5,13 @@
  */
 package com.github.toolarium.security.cryption.util;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.toolarium.common.security.ISecuredSecretValue;
 import com.github.toolarium.common.security.SecuredValueFactory;
+import java.math.BigInteger;
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
@@ -24,6 +26,11 @@ import org.slf4j.LoggerFactory;
  */
 public class CryptionUtilTest {
     private static final Logger LOG = LoggerFactory.getLogger(CryptionUtilTest.class);
+    private static final String PASSPHRASE = "my-test-passphrase";
+
+    // PBKDF2 with HMAC-SHA256, calculated with openssl kdf; a changed value means that existing data can not be decrypted anymore
+    private static final String FIXED_SALT_KEY = "7bf77327e4320dd5043e481ec7213d2298623d9ab351011d3d91a01d9b35199c";
+    private static final String OWN_SALT_KEY = "43689bc3760a575fbf423b347afb29f86cbb0df3e4405dbe6626cb4b2c50731c";
 
 
     /**
@@ -78,10 +85,7 @@ public class CryptionUtilTest {
      */
     @Test
     public void testCreateSecretKeySpecFromPassphrase() throws Exception {
-        SecretKeySpec key = CryptionUtil.getInstance().createSecretKeySpec("my-test-passphrase".toCharArray());
-        assertNotNull(key);
-        assertNotNull(key.getEncoded());
-        assertTrue(key.getEncoded().length > 0);
+        assertKey(FIXED_SALT_KEY, CryptionUtil.getInstance().createSecretKeySpec(PASSPHRASE.toCharArray()));
     }
 
 
@@ -93,10 +97,7 @@ public class CryptionUtilTest {
     @Test
     public void testCreateSecretKeySpecFromPassphraseWithSalt() throws Exception {
         byte[] salt = new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-        SecretKeySpec key = CryptionUtil.getInstance().createSecretKeySpec("my-test-passphrase".toCharArray(), salt, 10_000);
-        assertNotNull(key);
-        assertNotNull(key.getEncoded());
-        assertTrue(key.getEncoded().length > 0);
+        assertKey(OWN_SALT_KEY, CryptionUtil.getInstance().createSecretKeySpec(PASSPHRASE.toCharArray(), salt, 10_000));
     }
 
 
@@ -107,11 +108,8 @@ public class CryptionUtilTest {
      */
     @Test
     public void testCreateSecretKeySpecFromSecuredValue() throws Exception {
-        ISecuredSecretValue passphrase = SecuredValueFactory.getInstance().createSecret("my-test-passphrase".toCharArray(), "test");
-        SecretKeySpec key = CryptionUtil.getInstance().createSecretKeySpec(passphrase);
-        assertNotNull(key);
-        assertNotNull(key.getEncoded());
-        assertTrue(key.getEncoded().length > 0);
+        ISecuredSecretValue passphrase = SecuredValueFactory.getInstance().createSecret(PASSPHRASE.toCharArray(), "test");
+        assertKey(FIXED_SALT_KEY, CryptionUtil.getInstance().createSecretKeySpec(passphrase));
     }
 
 
@@ -122,12 +120,21 @@ public class CryptionUtilTest {
      */
     @Test
     public void testCreateSecretKeySpecFromSecuredValueWithSalt() throws Exception {
-        ISecuredSecretValue passphrase = SecuredValueFactory.getInstance().createSecret("my-test-passphrase".toCharArray(), "test");
+        ISecuredSecretValue passphrase = SecuredValueFactory.getInstance().createSecret(PASSPHRASE.toCharArray(), "test");
         byte[] salt = new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-        SecretKeySpec key = CryptionUtil.getInstance().createSecretKeySpec(passphrase, salt, 10_000);
-        assertNotNull(key);
-        assertNotNull(key.getEncoded());
-        assertTrue(key.getEncoded().length > 0);
+        assertKey(OWN_SALT_KEY, CryptionUtil.getInstance().createSecretKeySpec(passphrase, salt, 10_000));
+    }
+
+
+    /**
+     * Assert the value of an AES key.
+     *
+     * @param expected the expected key as hexadecimal text
+     * @param key the key
+     */
+    private void assertKey(String expected, SecretKeySpec key) {
+        assertEquals(CryptionUtil.ALGORITHM_AES, key.getAlgorithm());
+        assertEquals(expected, String.format("%064x", new BigInteger(1, key.getEncoded())));
     }
 
 

@@ -10,11 +10,14 @@ import com.github.toolarium.security.pki.impl.rsa.der.DEROutputStream;
 import com.github.toolarium.security.pki.impl.rsa.der.DERValue;
 import com.github.toolarium.security.pki.impl.rsa.der.ObjectIdentifier;
 import java.io.IOException;
+import java.io.InvalidObjectException;
+import java.io.ObjectOutputStream;
 import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
+import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
-import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPrivateCrtKeySpec;
@@ -29,11 +32,13 @@ import org.slf4j.LoggerFactory;
  * 
  * @author patrick
  */
-public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
+public class RSAPrivateKeyPKCS8 implements RSAPrivateCrtKey {
     private static final long serialVersionUID = 3617009758595528501L;
     private static final Logger LOG = LoggerFactory.getLogger(RSAPrivateKeyPKCS8.class);
-    private RSAPrivateCrtKeySpec keyspec;
+    private static final String RSA_OID = "1.2.840.113549.1.1.1";
+    private transient RSAPrivateCrtKeySpec keyspec; // not serializable, it is parsed again from the encoded key
     private byte[] encoded;
+    private transient boolean invalid; // the encoded key can not be parsed
     private volatile boolean destroyed;
 
 
@@ -78,8 +83,8 @@ public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
 
 
     /**
-     * Check the encoding
-     * 
+     * Check that the encoding is a PKCS#8 encoded RSA private key
+     *
      * @throws InvalidKeySpecException in case of error
      */
     public void checkEncoding() throws InvalidKeySpecException {
@@ -96,7 +101,17 @@ public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
             if (!BigInteger.ZERO.equals(derseq[0].getInteger().toBigInteger())) {
                 throw new InvalidKeySpecException("Bad DER sequence");
             }
-        } catch (IOException e) {
+
+            if (derseq.length < 3) {
+                throw new InvalidKeySpecException("Incomplete DER sequence");
+            }
+
+            if (!new ObjectIdentifier(RSA_OID).equals(derseq[1].toDERInputStream().getOID())) {
+                throw new InvalidKeySpecException("Not a RSA private key");
+            }
+
+            decodeKeySpec(data);
+        } catch (IOException | NoSuchAlgorithmException e) {
             throw new InvalidKeySpecException(e.getMessage(), e);
         } catch (RuntimeException e) {
             // malformed input must not escape as an unchecked exception
@@ -155,9 +170,10 @@ public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
     public synchronized RSAPrivateKeySpec getKeySpec() {
         checkNotDestroyed();
         RSAPrivateCrtKeySpec result = keyspec;
-        if (result == null) {
+        if (result == null && !invalid) {
             // created from the encoded key: parse it on first access
             result = parseKeySpec(encoded);
+            invalid = result == null;
             keyspec = result;
         }
 
@@ -192,6 +208,101 @@ public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
         }
 
         return spec.getModulus();
+    }
+
+
+    /**
+     * @see java.security.interfaces.RSAPrivateCrtKey#getPublicExponent()
+     */
+    @Override
+    public BigInteger getPublicExponent() {
+        RSAPrivateCrtKeySpec spec = getCrtKeySpec();
+        if (spec == null) {
+            return null;
+        }
+
+        return spec.getPublicExponent();
+    }
+
+
+    /**
+     * @see java.security.interfaces.RSAPrivateCrtKey#getPrimeP()
+     */
+    @Override
+    public BigInteger getPrimeP() {
+        RSAPrivateCrtKeySpec spec = getCrtKeySpec();
+        if (spec == null) {
+            return null;
+        }
+
+        return spec.getPrimeP();
+    }
+
+
+    /**
+     * @see java.security.interfaces.RSAPrivateCrtKey#getPrimeQ()
+     */
+    @Override
+    public BigInteger getPrimeQ() {
+        RSAPrivateCrtKeySpec spec = getCrtKeySpec();
+        if (spec == null) {
+            return null;
+        }
+
+        return spec.getPrimeQ();
+    }
+
+
+    /**
+     * @see java.security.interfaces.RSAPrivateCrtKey#getPrimeExponentP()
+     */
+    @Override
+    public BigInteger getPrimeExponentP() {
+        RSAPrivateCrtKeySpec spec = getCrtKeySpec();
+        if (spec == null) {
+            return null;
+        }
+
+        return spec.getPrimeExponentP();
+    }
+
+
+    /**
+     * @see java.security.interfaces.RSAPrivateCrtKey#getPrimeExponentQ()
+     */
+    @Override
+    public BigInteger getPrimeExponentQ() {
+        RSAPrivateCrtKeySpec spec = getCrtKeySpec();
+        if (spec == null) {
+            return null;
+        }
+
+        return spec.getPrimeExponentQ();
+    }
+
+
+    /**
+     * @see java.security.interfaces.RSAPrivateCrtKey#getCrtCoefficient()
+     */
+    @Override
+    public BigInteger getCrtCoefficient() {
+        RSAPrivateCrtKeySpec spec = getCrtKeySpec();
+        if (spec == null) {
+            return null;
+        }
+
+        return spec.getCrtCoefficient();
+    }
+
+
+    /**
+     * Get the key specification with the CRT values, which make the RSA operations faster.
+     *
+     * @return the key specification or null if the key can not be parsed
+     */
+    private synchronized RSAPrivateCrtKeySpec getCrtKeySpec() {
+        getKeySpec(); // parses the key on first access
+        return keyspec;
     }
 
 
@@ -246,9 +357,7 @@ public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
         }
 
         try {
-            KeyFactory keyFactory = KeyFactory.getInstance("RSA");
-            PrivateKey privateKey = keyFactory.generatePrivate(new PKCS8EncodedKeySpec(data));
-            return keyFactory.getKeySpec(privateKey, RSAPrivateCrtKeySpec.class);
+            return decodeKeySpec(data);
         } catch (GeneralSecurityException | RuntimeException ex) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("Could not parse RSA private key!", ex);
@@ -256,6 +365,40 @@ public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
             LOG.warn("Could not parse RSA private key!: {}", ex.getMessage());
             return null;
         }
+    }
+
+
+    /**
+     * Decode the key specification of a PKCS#8 encoded RSA private key.
+     *
+     * @param data the PKCS#8 encoded private key
+     * @return the key specification
+     * @throws NoSuchAlgorithmException if RSA is not available
+     * @throws InvalidKeySpecException if the data is not a valid RSA private key
+     */
+    private static RSAPrivateCrtKeySpec decodeKeySpec(byte[] data) throws NoSuchAlgorithmException, InvalidKeySpecException {
+        KeyFactory keyFactory = KeyFactory.getInstance("RSA");
+        PrivateKey privateKey = keyFactory.generatePrivate(new PKCS8EncodedKeySpec(data));
+        return keyFactory.getKeySpec(privateKey, RSAPrivateCrtKeySpec.class);
+    }
+
+
+    /**
+     * Serialize the key in its encoded form, the key specification is not serializable.
+     *
+     * @param out the output stream
+     * @throws IOException if the key can not be written
+     * @throws InvalidObjectException if the key can not be encoded
+     */
+    private synchronized void writeObject(ObjectOutputStream out) throws IOException {
+        if (!destroyed) {
+            byte[] data = getEncoded(); // creates the encoded form if it is missing
+            if (data == null) {
+                throw new InvalidObjectException("Could not encode RSA private key!");
+            }
+            Arrays.fill(data, (byte) 0);
+        }
+        out.defaultWriteObject();
     }
 
 
@@ -319,7 +462,7 @@ public class RSAPrivateKeyPKCS8 implements RSAPrivateKey {
      */
     private static DERValue init() throws IOException {
         DERValue[] a = new DERValue[2];
-        a[0] = parse("1.2.840.113549.1.1.1");
+        a[0] = parse(RSA_OID);
         a[1] = new DERValue((byte) 5, new byte[0]);
 
         return parse(a);

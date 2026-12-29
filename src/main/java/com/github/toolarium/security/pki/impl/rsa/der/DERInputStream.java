@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.GregorianCalendar;
+import java.util.Locale;
 import java.util.TimeZone;
 import java.util.Vector;
 
@@ -27,6 +28,8 @@ import java.util.Vector;
  *
  * <P>At this time, this class supports only a subset of the types of DER data encodings which are defined.  That subset is sufficient for parsing
  * most X.509 certificates.
+ *
+ * <P>The nesting depth is only limited within one call. A caller which reads nested values recursively must limit the depth itself.
  * 
  * @author patrick
  */
@@ -49,6 +52,7 @@ public class DERInputStream {
      * as read-only.
      *
      * @param data the buffer from which to create the string (CONSUMED)
+     * @throws IllegalArgumentException if the data has an indefinite length and is malformed
      */
     public DERInputStream(byte[] data) {
         init(data, 0, data.length);
@@ -62,6 +66,7 @@ public class DERInputStream {
      * @param data the buffer from which to create the string (CONSUMED)
      * @param offset the first index of <em>data</em> which will be read as DER input in the new stream
      * @param len how long a chunk of the buffer to use, starting at "offset"
+     * @throws IllegalArgumentException if the data has an indefinite length and is malformed
      */
     public DERInputStream(byte[] data, int offset, int len) {
         init(data, offset, len);
@@ -244,7 +249,7 @@ public class DERInputStream {
         int length = getDefiniteLength();
         checkAvailable(length);
         byte[] retval = new byte[length];
-        if (buffer.read(retval) != length) {
+        if (length > 0 && buffer.read(retval) != length) { // an empty octet string has no data to read
             throw new IOException("short read of DER octet string");
         }
 
@@ -259,7 +264,7 @@ public class DERInputStream {
      * @exception IOException in case of error
      */
     public void getBytes(byte[] val) throws IOException {
-        if (buffer.read(val) != val.length) {
+        if (val.length > 0 && buffer.read(val) != val.length) {
             throw new IOException("short read of DER octet string");
         }
     }
@@ -483,9 +488,9 @@ public class DERInputStream {
             throw new IOException("DER getUTCTime length error");
         }
 
-        // UTC time encoded as ASCII chars, YYMMDDhhmmss. If YY <= 50, we assume 20YY; if YY > 50, we assume 19YY, as per RFC 2459.
+        // UTC time encoded as ASCII chars, YYMMDDhhmmss. If YY < 50, we assume 20YY; if YY >= 50, we assume 19YY, as per RFC 5280.
         int year = readDigits(2);
-        if (year <= 50) { // origin 2000
+        if (year < 50) { // origin 2000
             year += 2000;
         } else {
             year += 1900;   // origin 1900
@@ -517,13 +522,9 @@ public class DERInputStream {
             throw new IOException("Parse UTC time, invalid format");
         }
 
-        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("GMT"));
-        cal.set(year, month, day, hour, minute, second);
-        cal.set(Calendar.ERA, GregorianCalendar.AD);
-        Date readDate = cal.getTime();
-        long utcTime = (readDate.getTime() / 1000) * 1000;
+        Date readDate = createDate(year, month, day, hour, minute, second);
+        long utcTime = readDate.getTime();
 
-        
         // Finally, "Z" or "+hhmm" or "-hhmm" ... offsets change hhmm
         if (!(len == 1 || len == 5)) {
             throw new IOException("Parse UTC time, invalid offset");
@@ -539,7 +540,8 @@ public class DERInputStream {
                     throw new IOException("Parse UTCtime, +hhmm");
                 }
 
-                utcTime += ((htmp * 60) + mtmp) * 60 * 1000;
+                // the local time is ahead of UTC
+                utcTime -= ((htmp * 60) + mtmp) * 60 * 1000;
                 break;
 
             case '-': 
@@ -548,7 +550,7 @@ public class DERInputStream {
                 if (htmp >= 24 || mtmp >= 60) {
                     throw new IOException("Parse UTCtime, -hhmm");
                 }
-                utcTime -= ((htmp * 60) + mtmp) * 60 * 1000;
+                utcTime += ((htmp * 60) + mtmp) * 60 * 1000;
                 break;
 
             case 'Z':
@@ -608,10 +610,7 @@ public class DERInputStream {
             throw new IOException("Parse Generalized time, invalid format");
         }
 
-        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("GMT"));
-        cal.set(year, month, day, hour, minute, second);
-        cal.set(Calendar.ERA, GregorianCalendar.AD);
-        Date readDate = cal.getTime();
+        Date readDate = createDate(year, month, day, hour, minute, second);
         long utcTime = readDate.getTime();
 
         // Finally, "Z" or "+hhmm" or "-hhmm" ... offsets change hhmm
@@ -629,7 +628,8 @@ public class DERInputStream {
                     throw new IOException("Parse GeneralizedTime, +hhmm");
                 }
 
-                utcTime += ((htmp * 60) + mtmp) * 60 * 1000;
+                // the local time is ahead of UTC
+                utcTime -= ((htmp * 60) + mtmp) * 60 * 1000;
                 break;
 
             case '-':
@@ -639,8 +639,8 @@ public class DERInputStream {
                 if (htmp >= 24 || mtmp >= 60) {
                     throw new IOException("Parse GeneralizedTime, -hhmm");
                 }
-                
-                utcTime -= ((htmp * 60) + mtmp) * 60 * 1000;
+
+                utcTime += ((htmp * 60) + mtmp) * 60 * 1000;
                 break;
 
             case 'Z':
@@ -683,7 +683,7 @@ public class DERInputStream {
     
     
     /**
-     * Peek a byte
+     * Peek a byte. It is returned as signed value (-128 to 127), other than {@link #getByte()}.
      * 
      * @return the byte
      * @throws IOException in case of error
@@ -737,11 +737,37 @@ public class DERInputStream {
         checkAvailable(length);
         byte[] retval = new byte[length];
 
-        if (buffer.read(retval) != length) {
+        if (length > 0 && buffer.read(retval) != length) { // an empty string has no data to read
             throw new IOException("short read of DER " + stringName + " string");
         }
 
         return new String(retval, enc);
+    }
+
+
+    /**
+     * Create a date in UTC, independent of the default locale and without milliseconds.
+     *
+     * @param year the year
+     * @param month the month (0-11)
+     * @param day the day of the month
+     * @param hour the hour
+     * @param minute the minute
+     * @param second the second
+     * @return the date
+     * @throws IOException if the date does not exist
+     */
+    private Date createDate(int year, int month, int day, int hour, int minute, int second) throws IOException {
+        Calendar cal = new GregorianCalendar(TimeZone.getTimeZone("GMT"), Locale.ROOT);
+        cal.clear();
+        cal.set(year, month, day, hour, minute, second);
+        cal.set(Calendar.ERA, GregorianCalendar.AD);
+        Date result = cal.getTime();
+        if (cal.get(Calendar.DAY_OF_MONTH) != day) {
+            // e.g. 31 February: the calendar continues with the next month
+            throw new IOException("DER input, invalid date in time value");
+        }
+        return result;
     }
 
 
@@ -779,7 +805,7 @@ public class DERInputStream {
 
     
     /**
-     * Get a byte from the input stream.
+     * Get a byte from the input stream. At the end of the data 255 is returned: check {@link #available()} before.
      * 
      * @return a byte
      */

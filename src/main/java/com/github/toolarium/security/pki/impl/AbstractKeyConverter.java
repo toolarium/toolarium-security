@@ -19,6 +19,7 @@ import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -143,6 +144,10 @@ public abstract class AbstractKeyConverter implements IKeyConverter {
      */
     @Override
     public PrivateKey getPrivateKey(byte[] content) throws IOException, GeneralSecurityException {
+        if (content == null || content.length == 0) {
+            return null;
+        }
+
         return getPrivateKey(new String(content));
     }
     
@@ -213,6 +218,10 @@ public abstract class AbstractKeyConverter implements IKeyConverter {
         }
 
         byte[] encoded = privateKey.getEncoded();
+        if (encoded == null) {
+            throw new IllegalArgumentException("The private key can not be exported, e.g. because it is stored in a hardware module!");
+        }
+
         try {
             return formatPKCS8(new String(Base64.getEncoder().encode(encoded)));
         } finally {
@@ -229,7 +238,7 @@ public abstract class AbstractKeyConverter implements IKeyConverter {
      */
     KeyFactory getKeyFactory() throws GeneralSecurityException {
         if (provider != null && provider.trim().length() > 0) {
-            return KeyFactory.getInstance(getType(), provider);
+            return KeyFactory.getInstance(getType(), provider.trim());
         }
         return KeyFactory.getInstance(getType());
     }
@@ -248,16 +257,59 @@ public abstract class AbstractKeyConverter implements IKeyConverter {
     /**
      * Format a base64 encoded PKCS#8 private key as PEM, with the standard or the legacy header.
      *
-     * @param content the base64 encoded PKCS#8 private key
+     * @param content the base64 encoded PKCS#8 private key, an existing standard or legacy header is replaced. A key in the
+     *        type specific format (e.g. PKCS#1) keeps its type specific header, the standard header is only valid for PKCS#8
      * @param legacyStart the key type specific PEM start
      * @param legacyEnd the key type specific PEM end
      * @return the PEM formatted private key
      */
     protected String formatPrivateKeyPem(String content, String legacyStart, String legacyEnd) {
+        String start = PRIVATE_KEY_START;
+        String end = PRIVATE_KEY_END;
+        String otherStart = legacyStart;
         if (isLegacyPemHeaders()) {
-            return PKIUtil.getInstance().formatBuffer(content, 64, legacyStart, legacyEnd);
+            start = legacyStart;
+            end = legacyEnd;
+            otherStart = PRIVATE_KEY_START;
         }
-        return PKIUtil.getInstance().formatBuffer(content, 64, PRIVATE_KEY_START, PRIVATE_KEY_END);
+
+        String data = content;
+        if (data.contains(otherStart)) {
+            data = normalizePrivateKeyPem(data, legacyStart, legacyEnd);
+            if (!isPKCS8(data)) {
+                if (content.contains(legacyStart)) {
+                    // it already has the correct header; it can also be encrypted and contain header lines (Proc-Type, DEK-Info)
+                    return content;
+                }
+                start = legacyStart;
+                end = legacyEnd;
+            }
+        }
+        return PKIUtil.getInstance().formatBuffer(data, 64, start, end);
+    }
+
+
+    /**
+     * Check if the content is a PKCS#8 encoded private key.
+     *
+     * @param base64 the base64 encoded content
+     * @return true if it is a PKCS#8 private key, false for an other format, e.g. PKCS#1
+     */
+    private static boolean isPKCS8(String base64) {
+        byte[] decoded = null;
+        try {
+            decoded = Base64.getDecoder().decode(base64);
+            return PrivateKeyInfo.getInstance(decoded) != null;
+        } catch (RuntimeException e) {
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("The private key is not in the PKCS#8 format ({}).", e.getClass().getSimpleName());
+            }
+            return false;
+        } finally {
+            if (decoded != null) {
+                Arrays.fill(decoded, (byte) 0);
+            }
+        }
     }
 
 

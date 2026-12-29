@@ -113,6 +113,8 @@ final class CryptionContext implements Destroyable {
      */
     @Override
     public synchronized void destroy() {
+        // the copy of the key inside of SecretKeySpec can not be cleared (its destroy method is not supported), so only the
+        // reference is removed
         Arrays.fill(key, (byte) 0);
         keySpec = null;
         destroyed = true;

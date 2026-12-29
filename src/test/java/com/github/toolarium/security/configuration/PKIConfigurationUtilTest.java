@@ -67,7 +67,7 @@ public class PKIConfigurationUtilTest {
 
     
     /**
-     * Detect invalid public key
+     * Detect invalid private key
      *
      * @throws GeneralSecurityException In case of general security exception
      * @throws IOException In case of not accessible trust key-store
@@ -78,7 +78,7 @@ public class PKIConfigurationUtilTest {
         final String privateKeyStr = KeyConverterFactory.getInstance().getConverter(RSA).formatPrivateKey(privateKey).replaceAll("PRIVATE", "PUBLIC");
         
         assertThrows(GeneralSecurityException.class, () -> {
-            PKIConfigurationUtil.getInstance().getPublicKey(privateKeyStr); }, "Expected");
+            PKIConfigurationUtil.getInstance().getPrivateKey(privateKeyStr); }, "Expected");
     }
 
     

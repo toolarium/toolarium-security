@@ -51,7 +51,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class CryptionSymmetric {
     /** The default number of PBKDF2 iterations */
-    public static final int DEFAULT_ITERATIONS = 100_000;
+    public static final int DEFAULT_ITERATIONS = 600_000;
 
     /** The maximum number of PBKDF2 iterations which is accepted in encrypted data */
     public static final int MAX_ITERATIONS = 10_000_000;
@@ -82,6 +82,7 @@ public final class CryptionSymmetric {
     private static final String INVALID_PASSPHRASE = "Invalid passphrase!";
     private static final String UNSUPPORTED_SETTINGS = "Unsupported settings in the encrypted data!";
     private static final int DEFAULT_MAX_ITERATIONS = 2 * DEFAULT_ITERATIONS;
+    private static final int MIN_RECOMMENDED_ITERATIONS = 100_000;
     private final String provider;
     private final AesKeySize aesKeySize;
     private final int iterations;
@@ -170,7 +171,7 @@ public final class CryptionSymmetric {
         private Builder() {
             provider = null;
             aesKeySize = AesKeySize.AES_256;
-            iterations = DEFAULT_ITERATIONS;
+            iterations = 0;
             maxIterations = 0;
             chunkSize = DEFAULT_CHUNK_SIZE;
         }
@@ -207,7 +208,9 @@ public final class CryptionSymmetric {
 
 
         /**
-         * Set the number of PBKDF2 iterations to derive a key from a passphrase (default {@link #DEFAULT_ITERATIONS}).
+         * Set the number of PBKDF2 iterations to derive a key from a passphrase (default {@link #DEFAULT_ITERATIONS}, or the
+         * configured {@link #maxIterations(int)} if it is lower). A warning is logged for less than 100 000 iterations.
+         * Version 1.2.0 can only decrypt data with up to 200 000 iterations by default.
          *
          * @param iterations the number of iterations, between 1 and {@link #MAX_ITERATIONS}
          * @return the builder
@@ -269,13 +272,26 @@ public final class CryptionSymmetric {
          */
         public CryptionSymmetric build() {
             int max = maxIterations;
-            if (max == 0) {
-                max = Math.max(DEFAULT_MAX_ITERATIONS, iterations);
-            } else if (max < iterations) {
-                throw new IllegalArgumentException("The maximum number of iterations " + max + " is less than the number of iterations " + iterations + "!");
+            int count = iterations;
+            if (count == 0) {
+                // not configured: a lower maximum is respected
+                count = DEFAULT_ITERATIONS;
+                if (max > 0) {
+                    count = Math.min(count, max);
+                }
             }
 
-            return new CryptionSymmetric(provider, aesKeySize, iterations, max, chunkSize);
+            if (max == 0) {
+                max = Math.max(DEFAULT_MAX_ITERATIONS, count);
+            } else if (max < count) {
+                throw new IllegalArgumentException("The maximum number of iterations " + max + " is less than the number of iterations " + count + "!");
+            }
+
+            if (count < MIN_RECOMMENDED_ITERATIONS) {
+                LOG.warn("Only {} PBKDF2 iterations are configured: a weak passphrase can be guessed, use at least {}.", count, MIN_RECOMMENDED_ITERATIONS);
+            }
+
+            return new CryptionSymmetric(provider, aesKeySize, count, max, chunkSize);
         }
     }
 
@@ -301,7 +317,7 @@ public final class CryptionSymmetric {
      * @param chunkSize the chunk size
      */
     private CryptionSymmetric(String provider, AesKeySize aesKeySize, int iterations, int maxIterations, int chunkSize) {
-        this.provider = provider;
+        this.provider = CryptionStreamSupport.normalizeProvider(provider);
         this.aesKeySize = aesKeySize;
         this.iterations = iterations;
         this.maxIterations = maxIterations;
@@ -795,6 +811,10 @@ public final class CryptionSymmetric {
             throw new GeneralSecurityException(INVALID_PASSPHRASE);
         }
 
+        if (passphrase.length == 0) {
+            throw new GeneralSecurityException("The passphrase must not be empty, the data would not be protected!");
+        }
+
         byte[] salt = CryptionStreamSupport.randomBytes(SALT_SIZE);
         byte[] header = createFixedHeader(SOURCE_PASSPHRASE, PASSPHRASE_SETTINGS_SIZE + SALT_SIZE + CryptionStreamSupport.NONCE_PREFIX_SIZE)
                 .put(aesKeySize.id).putInt(iterations).put(salt).put(CryptionStreamSupport.randomBytes(CryptionStreamSupport.NONCE_PREFIX_SIZE)).array();
@@ -852,6 +872,11 @@ public final class CryptionSymmetric {
     CryptionContext readDecryptionContext(InputStream in, char[] passphrase) throws GeneralSecurityException, IOException {
         if (passphrase == null) {
             throw new GeneralSecurityException(INVALID_PASSPHRASE);
+        }
+
+        if (passphrase.length == 0) {
+            // data which was encrypted with an empty passphrase stays readable
+            LOG.warn("Decrypt with an empty passphrase: the data is not protected, encrypt it again with a passphrase.");
         }
 
         byte[] fixedHeader = readFixedHeader(in, SOURCE_PASSPHRASE);

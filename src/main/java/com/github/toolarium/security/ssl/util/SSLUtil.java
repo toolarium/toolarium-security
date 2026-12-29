@@ -15,6 +15,8 @@ import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLServerSocketFactory;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 
 /**
@@ -23,6 +25,7 @@ import javax.net.ssl.SSLSocket;
  * @author patrick
  */
 public final class SSLUtil {
+    private static final Logger LOG = LoggerFactory.getLogger(SSLUtil.class);
     private static final String NL = "\n";
     private static final String[] SECURE_PROTOCOLS = {"TLSv1.2", "TLSv1.3"};
 
@@ -93,6 +96,8 @@ public final class SSLUtil {
             String[] protocols = selectSecureProtocols(s.getEnabledProtocols());
             if (protocols.length > 0) {
                 s.setEnabledProtocols(protocols);
+            } else {
+                LOG.warn("Neither TLSv1.2 nor TLSv1.3 is enabled, the server socket uses the enabled protocols {}.", Arrays.toString(s.getEnabledProtocols()));
             }
 
             processServerSocketInfo(consumer, s);
@@ -128,7 +133,8 @@ public final class SSLUtil {
     
 
     /**
-     * Print socket information
+     * Print socket information. The session is only shown during a handshake, not for an established connection: reading it
+     * before the first handshake would start the handshake and block, and the state of the socket is not known here.
      *
      * @param consumer the consumer
      * @param s the socket
@@ -156,7 +162,7 @@ public final class SSLUtil {
             .append("   Session creation = ").append(new Date(session.getCreationTime())).append(NL)
             .append("   Session last access = ").append(new Date(session.getLastAccessedTime())).append(NL);
         } else {
-            msg.append("   Session = no session").append(NL);
+            msg.append("   Session = no session (no handshake in progress)").append(NL);
         }
 
         consumer.accept(msg.toString());

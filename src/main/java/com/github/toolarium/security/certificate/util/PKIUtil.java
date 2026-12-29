@@ -118,7 +118,7 @@ public final class PKIUtil {
     /**
      * Generates a KeyPair containing a Private- and PublicKey
      * 
-     * @param algorithm the algorithm like: SHA1withRSA, SHA1withDSA, RSA...
+     * @param algorithm the algorithm of the key: RSA, DSA or EC
      * @param keySize the size of the key
      * @return the created KeyPair
      * @throws GeneralSecurityException in case of error
@@ -133,7 +133,7 @@ public final class PKIUtil {
      * Generates a KeyPair containing a Private- and PublicKey
      * 
      * @param provider the provider
-     * @param algorithm the algorithm like: SHA1withRSA, SHA1withDSA, RSA...
+     * @param algorithm the algorithm of the key: RSA, DSA or EC
      * @param k the size of the key
      * @return the created KeyPair
      * @throws GeneralSecurityException in case of error
@@ -557,6 +557,10 @@ public final class PKIUtil {
      */
     @Deprecated
     public ByteArray formatPKCS7(Certificate certificate) throws CertificateEncodingException {
+        if (certificate == null) {
+            return null;
+        }
+
         return new ByteArray(CertificateUtilFactory.getInstance().getConverter().formatPKCS7(certificate).getBytes());
     }
 

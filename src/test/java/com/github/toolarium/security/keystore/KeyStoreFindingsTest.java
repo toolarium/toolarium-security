@@ -5,6 +5,7 @@
  */
 package com.github.toolarium.security.keystore;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -18,16 +19,23 @@ import com.github.toolarium.common.security.SecuredValueFactory;
 import com.github.toolarium.security.certificate.CertificateUtilFactory;
 import com.github.toolarium.security.certificate.dto.CertificateStore;
 import com.github.toolarium.security.certificate.impl.CertificateVerifier;
+import com.github.toolarium.security.keystore.dto.KeyStoreConfiguration;
 import com.github.toolarium.security.keystore.impl.SecurityManagerProviderImpl;
 import com.github.toolarium.security.keystore.impl.ToolariumKeyManager;
 import com.github.toolarium.security.keystore.impl.ToolariumTrustManager;
 import com.github.toolarium.security.keystore.util.KeyStoreUtil;
 import com.github.toolarium.security.pki.util.PKIUtil;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -40,10 +48,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.X509KeyManager;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -131,6 +142,76 @@ public class KeyStoreFindingsTest {
 
 
     /**
+     * A subclass can reject a verified server certificate, but it can not accept an unknown one. It is only asked for
+     * the certificate of the server.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testRejectServerCertificate() throws Exception {
+        CertificateStore ca = CertificateUtilFactory.getInstance().getGenerator().createCACertificate("My CA", 10);
+        X509Certificate caCertificate = ca.getCertificates()[0];
+        X509Certificate pinned = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(ca, HOST, null, new Date(), 5).getCertificates()[0];
+        X509Certificate other = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(ca, HOST, null, new Date(), 5).getCertificates()[0];
+
+        List<X509Certificate> asked = new ArrayList<>();
+        ToolariumTrustManager trustManager = new ToolariumTrustManager(HOST) {
+            /**
+             * @see com.github.toolarium.security.keystore.impl.ToolariumTrustManager#trustServerCertificate(java.security.cert.X509Certificate)
+             */
+            @Override
+            protected boolean trustServerCertificate(X509Certificate certificate) {
+                asked.add(certificate);
+                return pinned.equals(certificate);
+            }
+        };
+
+        // unknown: rejected before the subclass is asked
+        X509Certificate[] pinnedChain = {pinned, caCertificate};
+        assertThrows(CertificateException.class, () -> trustManager.checkServerTrusted(pinnedChain, RSA));
+        assertEquals(0, asked.size());
+
+        for (X509Certificate certificate : new X509Certificate[] {caCertificate, pinned, other}) {
+            trustManager.addTrustedCertificate(certificate);
+        }
+        trustManager.checkServerTrusted(pinnedChain, RSA);
+        assertEquals(1, asked.size());
+        assertEquals(pinned, asked.get(0));
+
+        int successResult = trustManager.getCheckResult();
+        CertificateException e = assertThrows(CertificateException.class, () -> trustManager.checkServerTrusted(new X509Certificate[] {other, caCertificate}, RSA));
+        assertTrue(e.getMessage().contains("is not trusted"), e.getMessage());
+        assertNotEquals(successResult, trustManager.getCheckResult());
+    }
+
+
+    /**
+     * If two cross-signed certificates of the same CA are trusted, the one with a trusted issuer is used.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testCrossSignedCertificates() throws Exception {
+        java.security.KeyPair caKey = PKIUtil.getInstance().generateKeyPair(null, RSA, 2048);
+        CertificateStore trustedRoot = CertificateUtilFactory.getInstance().getGenerator().createCACertificate("Trusted Root", 10);
+        CertificateStore otherRoot = CertificateUtilFactory.getInstance().getGenerator().createCACertificate("Other Root", 10);
+
+        // the order of the trusted certificates is random: repeat it with new certificates
+        for (int i = 0; i < 10; i++) {
+            CertificateStore ca = CertificateUtilFactory.getInstance().getGenerator().createCACertificate(caKey, trustedRoot, "Cross CA", new Date(), 5);
+            CertificateStore crossSigned = CertificateUtilFactory.getInstance().getGenerator().createCACertificate(caKey, otherRoot, "Cross CA", new Date(), 5);
+            final X509Certificate leaf = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(ca, HOST, null, new Date(), 2).getCertificates()[0];
+            ToolariumTrustManager trustManager = new ToolariumTrustManager(HOST);
+            trustManager.addTrustedCertificate(trustedRoot.getCertificates()[0]);
+            trustManager.addTrustedCertificate(ca.getCertificates()[0]);
+            trustManager.addTrustedCertificate(crossSigned.getCertificates()[0]);
+            trustManager.addTrustedCertificate(leaf);
+            assertDoesNotThrow(() -> trustManager.checkServerTrusted(new X509Certificate[] {leaf}, RSA));
+        }
+    }
+
+
+    /**
      * A successful check sets an own result value, not the "not checked" value (N73).
      *
      * @throws Exception in case of error
@@ -212,6 +293,252 @@ public class KeyStoreFindingsTest {
 
         assertNotNull(KeyStoreUtil.getInstance().readKeyStore(keyStoreFile.getPath(), null, null, createSecret(TEST_PKCS12_PASSWORD)));
         assertNotNull(SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(keyStoreFile, keyStoreFile, createSecret(TEST_PKCS12_PASSWORD), null));
+    }
+
+
+    /**
+     * A trust store which can not be read with the password is used without integrity check and a warning is logged.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testTrustStoreWithOtherPassword() throws Exception {
+        File keyStoreFile = Paths.get(TEST_PKCS12_FILE).toFile();
+        X509Certificate certificate = createCertificate(HOST).getCertificates()[0];
+        for (String type : new String[] {"JKS", "PKCS12"}) {
+            KeyStore trustStore = KeyStore.getInstance(type);
+            trustStore.load(null, null);
+            trustStore.setCertificateEntry(ALIAS, certificate);
+            File trustStoreFile = new File(tempDir, "trust-" + type);
+            try (OutputStream out = Files.newOutputStream(trustStoreFile.toPath())) {
+                trustStore.store(out, PASSWORD.toCharArray());
+            }
+
+            // the console appender of the test configuration writes to the current standard output
+            PrintStream standardOutput = System.out; // CHECKSTYLE IGNORE THIS LINE
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(output, true));
+            try {
+                assertNotNull(SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(trustStoreFile, keyStoreFile, createSecret(TEST_PKCS12_PASSWORD)));
+            } finally {
+                System.setOut(standardOutput);
+            }
+            assertTrue(output.toString().contains("it has another password or was changed"), output.toString());
+
+            // the certificates of a JKS file are not encrypted, the ones of a PKCS#12 file are
+            int numberOfCertificates = 0;
+            if ("JKS".equals(type)) {
+                numberOfCertificates = 1;
+            }
+            assertTrue(output.toString().contains("contains " + numberOfCertificates + " readable"), output.toString());
+        }
+
+        File missingFile = new File(tempDir, "missing");
+        assertThrows(FileNotFoundException.class,
+            () -> SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(missingFile, keyStoreFile, createSecret(TEST_PKCS12_PASSWORD)));
+    }
+
+
+    /**
+     * An existing key of a key store file is reused, also if its certificate is expired; other keys are not presented.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testExistingKeyIsReused() throws Exception {
+        String fileName = new File(tempDir, "reuse.p12").getPath();
+        X509Certificate first = getProviderCertificate(fileName, ALIAS);
+        byte[] content = Files.readAllBytes(Paths.get(fileName));
+        assertEquals(first, getProviderCertificate(fileName, ALIAS));
+        assertArrayEquals(content, Files.readAllBytes(Paths.get(fileName)));
+
+        // another alias gets its own key, the first one is kept
+        X509Certificate second = getProviderCertificate(fileName, "second");
+        assertNotEquals(first, second);
+        assertEquals(first, getProviderCertificate(fileName, ALIAS));
+        assertEquals(second, getProviderCertificate(fileName, "second"));
+
+        // an existing file is not changed with a wrong password
+        content = Files.readAllBytes(Paths.get(fileName));
+        assertThrows(GeneralSecurityException.class,
+            () -> SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(fileName, null, "wrong".toCharArray(), ALIAS));
+        assertArrayEquals(content, Files.readAllBytes(Paths.get(fileName)));
+
+        // an expired certificate is still used
+        Date startDate = new Date(System.currentTimeMillis() - 10L * 24 * 60 * 60 * 1000);
+        CertificateStore expired = CertificateUtilFactory.getInstance().getGenerator()
+                .createCreateCertificate(PKIUtil.getInstance().generateKeyPair(null, RSA, 2048), HOST, null, startDate, 1);
+        String expiredAlias = "old";
+        KeyStoreUtil.getInstance().writePKCS12KeyStore(fileName, expiredAlias, expired.getKeyPair().getPrivate(), expired.getCertificates(), createSecret(PASSWORD));
+        PrintStream standardOutput = System.out; // CHECKSTYLE IGNORE THIS LINE
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(output, true));
+        try {
+            assertEquals(expired.getCertificates()[0], getProviderCertificate(fileName, expiredAlias));
+        } finally {
+            System.setOut(standardOutput);
+        }
+        assertTrue(output.toString().contains("is expired"), output.toString());
+
+        // the provider trusts its own valid certificate, but not an expired one
+        assertTrue(isTrustedByProvider(fileName, ALIAS, first));
+        assertEquals(false, isTrustedByProvider(fileName, expiredAlias, expired.getCertificates()[0]));
+    }
+
+
+    /**
+     * Check if the trust store of the provider contains the certificate.
+     *
+     * @param fileName the key store file
+     * @param alias the alias
+     * @param certificate the certificate
+     * @return true if it is trusted
+     * @throws Exception in case of error
+     */
+    private boolean isTrustedByProvider(String fileName, String alias, X509Certificate certificate) throws Exception {
+        ISecurityManagerProvider provider = SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(fileName, null, PASSWORD.toCharArray(), alias);
+        javax.net.ssl.X509TrustManager trustManager = (javax.net.ssl.X509TrustManager) provider.getTrustManagers()[0];
+        return java.util.Arrays.asList(trustManager.getAcceptedIssuers()).contains(certificate);
+    }
+
+
+    /**
+     * The algorithm constraints of the connection are checked before the subclass is asked, a failure is not reported as
+     * successful check.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testAlgorithmConstraintsResult() throws Exception {
+        X509Certificate[] chain = createCertificate(HOST).getCertificates();
+        AtomicBoolean asked = new AtomicBoolean();
+        ToolariumTrustManager trustManager = new ToolariumTrustManager(HOST) {
+            /**
+             * @see com.github.toolarium.security.keystore.impl.ToolariumTrustManager#trustServerCertificate(java.security.cert.X509Certificate)
+             */
+            @Override
+            protected boolean trustServerCertificate(X509Certificate certificate) {
+                asked.set(true);
+                return true;
+            }
+        };
+        trustManager.addTrustedCertificate(chain[0]);
+        trustManager.checkServerTrusted(chain, RSA);
+        final int successResult = trustManager.getCheckResult();
+        assertTrue(asked.getAndSet(false));
+
+        SSLEngine engine = createEngine(HOST);
+        javax.net.ssl.SSLParameters parameters = engine.getSSLParameters();
+        parameters.setAlgorithmConstraints(new RejectAllConstraints());
+        engine.setSSLParameters(parameters);
+        assertThrows(CertificateException.class, () -> trustManager.checkServerTrusted(chain, RSA, engine));
+        assertNotEquals(successResult, trustManager.getCheckResult());
+        assertEquals(false, asked.get());
+
+        assertThrows(CertificateException.class, () -> trustManager.checkClientTrusted(chain, RSA, engine));
+        assertNotEquals(successResult, trustManager.getCheckResult());
+    }
+
+
+    /**
+     * Algorithm constraints which permit nothing.
+     */
+    private static final class RejectAllConstraints implements java.security.AlgorithmConstraints {
+        /**
+         * @see java.security.AlgorithmConstraints#permits(java.util.Set, java.lang.String, java.security.AlgorithmParameters)
+         */
+        @Override
+        public boolean permits(java.util.Set<java.security.CryptoPrimitive> primitives, String algorithm, java.security.AlgorithmParameters parameters) {
+            return false;
+        }
+
+
+        /**
+         * @see java.security.AlgorithmConstraints#permits(java.util.Set, java.security.Key)
+         */
+        @Override
+        public boolean permits(java.util.Set<java.security.CryptoPrimitive> primitives, java.security.Key key) {
+            return false;
+        }
+
+
+        /**
+         * @see java.security.AlgorithmConstraints#permits(java.util.Set, java.lang.String, java.security.Key, java.security.AlgorithmParameters)
+         */
+        @Override
+        public boolean permits(java.util.Set<java.security.CryptoPrimitive> primitives, String algorithm, java.security.Key key, java.security.AlgorithmParameters parameters) {
+            return false;
+        }
+    }
+
+
+    /**
+     * Get the only certificate which the provider of a key store file presents.
+     *
+     * @param fileName the key store file
+     * @param alias the alias
+     * @return the certificate
+     * @throws Exception in case of error
+     */
+    private X509Certificate getProviderCertificate(String fileName, String alias) throws Exception {
+        ISecurityManagerProvider provider = SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(fileName, null, PASSWORD.toCharArray(), alias);
+        X509KeyManager keyManager = (X509KeyManager) provider.getKeyManagers()[0];
+        String[] aliases = keyManager.getServerAliases(RSA, null);
+        assertEquals(1, aliases.length);
+        assertNotNull(keyManager.getPrivateKey(aliases[0]));
+        return keyManager.getCertificateChain(aliases[0])[0];
+    }
+
+
+    /**
+     * The configured alias selects the key; if it is missing, a warning is logged and all keys are used.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testConfiguredAlias() throws Exception {
+        File file = new File(tempDir, "alias.p12");
+        String[] names = {"a", "b"};
+        X509Certificate[] certificates = new X509Certificate[names.length];
+        for (int i = 0; i < names.length; i++) {
+            CertificateStore store = createCertificate(names[i] + ".example.com");
+            certificates[i] = store.getCertificates()[0];
+            KeyStoreUtil.getInstance().writePKCS12KeyStore(file.getPath(), names[i], store.getKeyPair().getPrivate(), store.getCertificates(), createSecret(PASSWORD));
+        }
+
+        for (int i = 0; i < names.length; i++) {
+            X509KeyManager keyManager = getKeyManager(file, names[i]);
+            String[] aliases = keyManager.getServerAliases(RSA, null);
+            assertEquals(1, aliases.length);
+            assertEquals(certificates[i], keyManager.getCertificateChain(aliases[0])[0]);
+            assertNotNull(keyManager.getPrivateKey(aliases[0]));
+        }
+
+        assertEquals(2, getKeyManager(file, null).getServerAliases(RSA, null).length);
+
+        PrintStream standardOutput = System.out; // CHECKSTYLE IGNORE THIS LINE
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(output, true));
+        try {
+            assertEquals(2, getKeyManager(file, "missing").getServerAliases(RSA, null).length);
+        } finally {
+            System.setOut(standardOutput);
+        }
+        assertTrue(output.toString().contains("no private key with the alias [missing]"), output.toString());
+    }
+
+
+    /**
+     * Get the key manager of a key store configuration.
+     *
+     * @param file the key store file
+     * @param alias the configured alias or null
+     * @return the key manager
+     * @throws Exception in case of error
+     */
+    private X509KeyManager getKeyManager(File file, String alias) throws Exception {
+        KeyStoreConfiguration configuration = new KeyStoreConfiguration(file, null, "PKCS12", alias, createSecret(PASSWORD));
+        return (X509KeyManager) SecurityManagerProviderFactory.getInstance().getSecurityManagerProvider(null, configuration).getKeyManagers()[0];
     }
 
 
@@ -318,6 +645,102 @@ public class KeyStoreFindingsTest {
 
 
     /**
+     * A key store file can not be written without a password: a clear exception is thrown and no file is left.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testWriteWithoutPassword() throws Exception {
+        CertificateStore store = createCertificate(HOST);
+        String fileName = new File(tempDir, KEYSTORE_FILE).getPath();
+        assertThrows(GeneralSecurityException.class, () -> KeyStoreUtil.getInstance().createKeyStore(fileName, null));
+        assertThrows(GeneralSecurityException.class, () -> KeyStoreUtil.getInstance().createKeyStore(fileName, new char[0]));
+        assertThrows(GeneralSecurityException.class,
+            () -> KeyStoreUtil.getInstance().writePKCS12KeyStore(fileName, ALIAS, store.getKeyPair().getPrivate(), store.getCertificates(), null));
+        assertEquals(0, tempDir.listFiles().length, "no file left");
+    }
+
+
+    /**
+     * A key store file can be written into a folder which is a symbolic link or a Windows junction.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testWriteIntoLinkedFolder() throws Exception {
+        Path folder = Files.createDirectory(tempDir.toPath().resolve("folder"));
+        Path link = createFolderLinkOrSkip(tempDir.toPath().resolve("link"), folder);
+        try {
+            KeyStoreUtil.getInstance().createKeyStore(link.resolve(KEYSTORE_FILE).toString(), PASSWORD.toCharArray());
+            assertTrue(Files.isRegularFile(folder.resolve(KEYSTORE_FILE)));
+        } finally {
+            Files.delete(link);
+        }
+    }
+
+
+    /**
+     * Create a symbolic link to a folder. If it is not permitted on Windows, a junction is created instead, it needs no
+     * special permissions. The test is skipped if neither is supported.
+     *
+     * @param link the link to create
+     * @param target the target folder
+     * @return the created link
+     * @throws IOException in case of an I/O exception
+     * @throws InterruptedException in case the junction command is interrupted
+     */
+    private static Path createFolderLinkOrSkip(Path link, Path target) throws IOException, InterruptedException {
+        try {
+            return Files.createSymbolicLink(link, target);
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            Assumptions.assumeTrue(File.separatorChar == '\\', "Symbolic links can not be created on this system.");
+        }
+
+        Process process = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString()).redirectErrorStream(true).start();
+        process.getInputStream().readAllBytes();
+        Assumptions.assumeTrue(process.waitFor() == 0 && Files.isDirectory(link), "The junction can not be created.");
+        return link;
+    }
+
+
+    /**
+     * A key store file can be updated while an other thread reads it.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testUpdateWhileReading() throws Exception {
+        CertificateStore store = createCertificate(HOST);
+        String fileName = new File(tempDir, KEYSTORE_FILE).getPath();
+        KeyStoreUtil.getInstance().writePKCS12KeyStore(fileName, ALIAS, store.getKeyPair().getPrivate(), store.getCertificates(), createSecret(PASSWORD));
+
+        AtomicBoolean isWriting = new AtomicBoolean(true);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> reader = executor.submit(() -> {
+                int count = 0;
+                while (isWriting.get() || count == 0) {
+                    assertTrue(KeyStoreUtil.getInstance().readPKCS12KeyStore(fileName, createSecret(PASSWORD)).containsAlias(ALIAS));
+                    count++;
+                }
+                return count;
+            });
+
+            try {
+                for (int i = 0; i < 20; i++) {
+                    KeyStoreUtil.getInstance().writePKCS12KeyStore(fileName, ALIAS, store.getKeyPair().getPrivate(), store.getCertificates(), createSecret(PASSWORD));
+                }
+            } finally {
+                isWriting.set(false);
+            }
+            assertTrue(reader.get(30, TimeUnit.SECONDS) > 0);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+
+    /**
      * Creating a key store file writes it atomically (N79).
      *
      * @throws Exception in case of error
@@ -328,6 +751,28 @@ public class KeyStoreFindingsTest {
         assertNotNull(KeyStoreUtil.getInstance().createKeyStore(fileName, PASSWORD.toCharArray()));
         assertNotNull(KeyStoreUtil.getInstance().readKeyStore(fileName, null, null, createSecret(PASSWORD)));
         assertEquals(1, tempDir.listFiles().length, "no temporary file left");
+    }
+
+
+    /**
+     * Creating a key store file never overwrites an existing file.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testCreateKeyStoreKeepsExistingFile() throws Exception {
+        CertificateStore store = createCertificate(HOST);
+        String fileName = new File(tempDir, KEYSTORE_FILE).getPath();
+        KeyStoreUtil.getInstance().writePKCS12KeyStore(fileName, ALIAS, store.getKeyPair().getPrivate(), store.getCertificates(), createSecret(PASSWORD));
+
+        // the existing key store is returned
+        KeyStore existing = KeyStoreUtil.getInstance().createKeyStore(fileName, PASSWORD.toCharArray());
+        assertArrayEquals(store.getKeyPair().getPrivate().getEncoded(), existing.getKey(ALIAS, PASSWORD.toCharArray()).getEncoded());
+
+        // it is not readable with another or without a password
+        assertThrows(IOException.class, () -> KeyStoreUtil.getInstance().createKeyStore(fileName, "other-password".toCharArray()));
+        assertThrows(GeneralSecurityException.class, () -> KeyStoreUtil.getInstance().createKeyStore(fileName, null));
+        assertTrue(KeyStoreUtil.getInstance().readPKCS12KeyStore(fileName, createSecret(PASSWORD)).isKeyEntry(ALIAS));
     }
 
 
@@ -381,12 +826,18 @@ public class KeyStoreFindingsTest {
         HostnameMatcher matcher = new HostnameMatcher();
 
         // a DNS name or common name which looks like an IP address does not match the IP address
-        X509Certificate dnsCertificate = createCertificate("127.0.0.1").getCertificates()[0];
+        X509Certificate dnsCertificate = createSanCertificate(org.bouncycastle.asn1.x509.GeneralName.dNSName, "127.0.0.1", "localhost");
         assertTrue(matcher.matches(dnsCertificate, "localhost"));
         assertTrue(!matcher.matches(dnsCertificate, "127.0.0.1"));
 
+        // the generator writes an IP address as IP address
+        X509Certificate generatedCertificate = createCertificate("127.0.0.1").getCertificates()[0];
+        assertTrue(matcher.matches(generatedCertificate, "localhost"));
+        assertTrue(matcher.matches(generatedCertificate, "127.0.0.1"));
+        assertTrue(!matcher.matches(generatedCertificate, "127.0.0.2"));
+
         // IP address subject alternative names
-        X509Certificate ipCertificate = createIpCertificate("10.1.2.3", "::1");
+        X509Certificate ipCertificate = createSanCertificate(org.bouncycastle.asn1.x509.GeneralName.iPAddress, "10.1.2.3", "::1");
         assertTrue(matcher.matches(ipCertificate, "10.1.2.3"));
         assertTrue(matcher.matches(ipCertificate, "0:0:0:0:0:0:0:1"));
         assertTrue(matcher.matches(ipCertificate, "[::1]"));
@@ -396,18 +847,19 @@ public class KeyStoreFindingsTest {
 
 
     /**
-     * Create a self-signed certificate with IP address subject alternative names.
+     * Create a self-signed certificate with subject alternative names of the given type.
      *
-     * @param ipAddresses the IP addresses
+     * @param type the type of the names, see {@link org.bouncycastle.asn1.x509.GeneralName}
+     * @param values the names
      * @return the certificate
      * @throws Exception in case of error
      */
-    private X509Certificate createIpCertificate(String... ipAddresses) throws Exception {
+    private X509Certificate createSanCertificate(int type, String... values) throws Exception {
         java.security.KeyPair keyPair = PKIUtil.getInstance().generateKeyPair(null, RSA, 2048);
         org.bouncycastle.asn1.x500.X500Name name = new org.bouncycastle.asn1.x500.X500Name("CN=ip-test");
-        org.bouncycastle.asn1.x509.GeneralName[] names = new org.bouncycastle.asn1.x509.GeneralName[ipAddresses.length];
-        for (int i = 0; i < ipAddresses.length; i++) {
-            names[i] = new org.bouncycastle.asn1.x509.GeneralName(org.bouncycastle.asn1.x509.GeneralName.iPAddress, ipAddresses[i]);
+        org.bouncycastle.asn1.x509.GeneralName[] names = new org.bouncycastle.asn1.x509.GeneralName[values.length];
+        for (int i = 0; i < values.length; i++) {
+            names[i] = new org.bouncycastle.asn1.x509.GeneralName(type, values[i]);
         }
 
         Date now = new Date();

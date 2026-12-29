@@ -12,8 +12,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 import com.github.toolarium.security.certificate.CertificateUtilFactory;
+import java.lang.reflect.Field;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 
@@ -29,6 +31,19 @@ public class KeyStoreUtilTrustStoreTest {
      */
     public KeyStoreUtilTrustStoreTest() {
         // NOP
+    }
+
+
+    /**
+     * Reset the shared default trust store of the JVM, so other tests do not see the added certificate.
+     *
+     * @throws Exception in case of error
+     */
+    @AfterEach
+    public void resetDefaultTrustKeyStore() throws Exception {
+        Field field = KeyStoreUtil.class.getDeclaredField("cachedDefaultTrustKeyStore");
+        field.setAccessible(true);
+        field.set(KeyStoreUtil.getInstance(), null);
     }
 
 

@@ -10,6 +10,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -43,6 +49,12 @@ public final class CryptionUtil {
     private static final int PBKDF2_KEY_LENGTH_BITS = 256;
     private static final int PBKDF2_MIN_SALT_LENGTH = 16;
     private static final SecureRandom SALT_RANDOM = new SecureRandom();
+    private static final Set<String> WARNED_ALGORITHMS = ConcurrentHashMap.newKeySet();
+
+    // block ciphers (and RSA) which use ECB if the mode is missing
+    private static final Set<String> ECB_ALGORITHMS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            ALGORITHM_AES, "DES", "DESEDE", "TRIPLEDES", "BLOWFISH", "RC2", "RSA", "TWOFISH", "CAMELLIA", "SERPENT", "CAST5", "CAST6",
+            "IDEA", "SEED", "ARIA", "SM4", "RC5", "RC6", "TEA", "XTEA", "SKIPJACK", "NOEKEON", "GOST28147")));
 
 
     /**
@@ -96,7 +108,7 @@ public final class CryptionUtil {
                         result = Boolean.TRUE;
                     } catch (Exception e) {
                         if (LOG.isDebugEnabled()) {
-                            LOG.debug("Strong cryption is disabled.\n{}", STRONG_CRYPTION_HELP);
+                            LOG.debug("Strong cryption is disabled: {}\n{}", e.getMessage(), STRONG_CRYPTION_HELP, e);
                         }
                         return false; // do not cache failure, allow retry
                     }
@@ -134,7 +146,8 @@ public final class CryptionUtil {
      * @throws GeneralSecurityException in case of error
      */
     public Cipher getCipher(String provider, String algorithm) throws GeneralSecurityException {
-        if (algorithm != null && !algorithm.contains("/")) {
+        // only one warning per algorithm: a cipher is often created for every request
+        if (algorithm != null && ECB_ALGORITHMS.contains(algorithm.toUpperCase(Locale.ENGLISH)) && WARNED_ALGORITHMS.add(algorithm.toUpperCase(Locale.ENGLISH))) {
             LOG.warn("Cipher algorithm '{}' specified without mode/padding: defaults to ECB which is insecure for block ciphers. Use e.g. 'AES/GCM/NoPadding'.", algorithm);
         }
 
@@ -144,8 +157,9 @@ public final class CryptionUtil {
 
         // Get a cipher object for encryption.
         Cipher cipher = null;
-        if (provider != null && provider.length() > 0) {
-            cipher = Cipher.getInstance(algorithm, provider);
+        String cipherProvider = normalizeProvider(provider);
+        if (cipherProvider != null) {
+            cipher = Cipher.getInstance(algorithm, cipherProvider);
         } else {
             cipher = Cipher.getInstance(algorithm);
         }
@@ -153,6 +167,21 @@ public final class CryptionUtil {
         return cipher;
     }
     
+
+    /**
+     * Normalize the name of a provider: a blank name means the default provider.
+     *
+     * @param provider the provider
+     * @return the trimmed provider or null for the default provider
+     */
+    private String normalizeProvider(String provider) {
+        if (provider == null || provider.trim().isEmpty()) {
+            return null;
+        }
+
+        return provider.trim();
+    }
+
 
     /**
      * Prepare algorithm message 
@@ -231,6 +260,9 @@ public final class CryptionUtil {
         try {
             if (passphrase == null) {
                 throw new GeneralSecurityException("Passphrase must not be null.");
+            }
+            if (passphrase.length == 0) {
+                LOG.warn("The key is created from an empty passphrase: data encrypted with it is not protected.");
             }
             if (salt == null || salt.length < PBKDF2_MIN_SALT_LENGTH) {
                 throw new GeneralSecurityException("Salt must have at least " + PBKDF2_MIN_SALT_LENGTH + " bytes.");

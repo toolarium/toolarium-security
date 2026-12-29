@@ -12,9 +12,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.github.toolarium.security.certificate.dto.CertificateStore;
 import com.github.toolarium.security.certificate.impl.CertificateVerifier;
+import com.github.toolarium.security.keystore.impl.ToolariumTrustManager;
 import com.github.toolarium.security.pki.util.PKIUtil;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Date;
 import org.junit.jupiter.api.Test;
@@ -65,26 +67,27 @@ public class CertificateVerifierTest {
 
 
     /**
-     * Test verifyCertificateChain with null: should not throw
-     *
-     * @throws GeneralSecurityException in case of error
+     * Test verifyCertificateChain with null: it is rejected, because nothing was verified
      */
     @Test
-    public void testVerifyNullChain() throws GeneralSecurityException {
+    public void testVerifyNullChain() {
         CertificateVerifier verifier = new CertificateVerifier();
-        verifier.verifyCertificateChain(LOG::debug, null);
+        assertThrows(CertificateException.class, () -> verifier.verifyCertificateChain(LOG::debug, null));
+        assertThrows(CertificateException.class, () -> CertificateUtilFactory.getInstance().getVerifier().verifyCertificateChain(LOG::debug, null));
+        assertThrows(CertificateException.class, () -> new ToolariumTrustManager().verifyCertificateChain(null, KEY_ALGORITHM));
     }
 
 
     /**
-     * Test verifyCertificateChain with empty array: should not throw
-     *
-     * @throws GeneralSecurityException in case of error
+     * Test verifyCertificateChain with empty array: it is rejected, because nothing was verified
      */
     @Test
-    public void testVerifyEmptyChain() throws GeneralSecurityException {
+    public void testVerifyEmptyChain() {
         CertificateVerifier verifier = new CertificateVerifier();
-        verifier.verifyCertificateChain(LOG::debug, new X509Certificate[0]);
+        X509Certificate[] emptyChain = new X509Certificate[0];
+        assertThrows(CertificateException.class, () -> verifier.verifyCertificateChain(LOG::debug, emptyChain));
+        assertThrows(CertificateException.class, () -> CertificateUtilFactory.getInstance().getVerifier().verifyCertificateChain(LOG::debug, emptyChain));
+        assertThrows(CertificateException.class, () -> new ToolariumTrustManager().verifyCertificateChain(emptyChain, KEY_ALGORITHM));
     }
 
 

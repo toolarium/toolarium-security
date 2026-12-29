@@ -41,7 +41,8 @@ public interface IKeyStoreConfiguration {
 
     
     /**
-     * Get the key store alias 
+     * Get the key store alias: it selects the key to use if the key store contains several keys. It is not used for a
+     * trust key store, all its certificates are trusted.
      *
      * @return the key store alias or null
      */

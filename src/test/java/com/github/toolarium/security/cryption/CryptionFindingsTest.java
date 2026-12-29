@@ -11,10 +11,14 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.toolarium.common.security.ISecuredSecretValue;
+import com.github.toolarium.common.security.SecuredValueFactory;
+import com.github.toolarium.security.cryption.util.CryptionUtil;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -42,6 +46,98 @@ public class CryptionFindingsTest {
      */
     public CryptionFindingsTest() {
         // NOP
+    }
+
+
+    /**
+     * The buffer grows with the received data, the chunk size of the header alone does not reserve memory.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testBufferGrowsWithData() throws Exception {
+        CryptionSymmetric cryption = CryptionSymmetric.builder().chunkSize(CryptionSymmetric.MAX_CHUNK_SIZE).build();
+        SecretKey key = cryption.generateKey();
+        byte[] encrypted = cryption.encrypt(key, randomBytes(TAG_SIZE));
+        Field field = CryptionInputStream.class.getDeclaredField("encryptedChunk");
+        field.setAccessible(true);
+        try (CryptionInputStream in = cryption.createInputStream(new ByteArrayInputStream(encrypted), key)) {
+            assertTrue(in.read() >= 0);
+            assertEquals(CryptionSymmetric.DEFAULT_CHUNK_SIZE + TAG_SIZE, ((byte[]) field.get(in)).length);
+        }
+
+        // content around the first buffer size and around several chunks which are larger than it
+        int chunkSize = 3 * CryptionSymmetric.DEFAULT_CHUNK_SIZE + 7;
+        CryptionSymmetric largeChunks = CryptionSymmetric.builder().chunkSize(chunkSize).build();
+        for (int size : new int[] {CryptionSymmetric.DEFAULT_CHUNK_SIZE, 2 * CryptionSymmetric.DEFAULT_CHUNK_SIZE + TAG_SIZE, chunkSize, 2 * chunkSize}) {
+            for (int difference = -1; difference <= 1; difference++) {
+                byte[] data = randomBytes(size + difference);
+                assertArrayEquals(data, largeChunks.decrypt(key, largeChunks.encrypt(key, data)));
+            }
+        }
+    }
+
+
+    /**
+     * An empty passphrase is rejected when encrypting, existing data can still be decrypted.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testEmptyPassphrase() throws Exception {
+        CryptionSymmetric cryption = CryptionSymmetric.builder().iterations(ITERATIONS).build();
+        byte[] data = randomBytes(CHUNK_SIZE);
+        ISecuredSecretValue emptySecret = SecuredValueFactory.getInstance().createSecret(new char[0], "***");
+        assertThrows(GeneralSecurityException.class, () -> cryption.encrypt(new char[0], data));
+        assertThrows(GeneralSecurityException.class, () -> cryption.encrypt(emptySecret, data));
+        assertThrows(GeneralSecurityException.class, () -> cryption.createOutputStream(new ByteArrayOutputStream(), new char[0]));
+
+        // HMAC fills its key with zeros, so PBKDF2 creates the same key for this passphrase as for an empty one
+        byte[] encrypted = cryption.encrypt(new char[] {'\0'}, data);
+        java.io.PrintStream standardOutput = System.out; // CHECKSTYLE IGNORE THIS LINE
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        System.setOut(new java.io.PrintStream(output, true));
+        try {
+            assertArrayEquals(data, cryption.decrypt(new char[0], encrypted));
+        } finally {
+            System.setOut(standardOutput);
+        }
+        assertTrue(output.toString().contains("Decrypt with an empty passphrase"), output.toString());
+        assertEquals("AES", CryptionUtil.getInstance().createSecretKeySpec(new char[0], new byte[TAG_SIZE], ITERATIONS).getAlgorithm());
+    }
+
+
+    /**
+     * After an abort the underlying stream is closed and the incomplete data can not be decrypted.
+     *
+     * @throws GeneralSecurityException in case of error
+     * @throws IOException in case of an I/O error
+     */
+    @Test
+    public void testAbort() throws GeneralSecurityException, IOException {
+        CryptionSymmetric cryption = CryptionSymmetric.builder().chunkSize(CHUNK_SIZE).build();
+        SecretKey key = cryption.generateKey();
+        for (int size : new int[] {0, 10, CHUNK_SIZE, CHUNK_SIZE + 1, CHUNK_SIZE * 3}) {
+            TestOutputStream target = new TestOutputStream();
+            try (CryptionOutputStream out = cryption.createOutputStream(target, key)) {
+                out.write(randomBytes(size));
+                out.abort();
+                assertTrue(target.closed);
+                assertThrows(IOException.class, () -> out.write(1));
+                out.abort();
+            }
+
+            assertThrows(GeneralSecurityException.class, () -> cryption.decrypt(key, target.content.toByteArray()));
+        }
+
+        // an abort after close changes nothing
+        TestOutputStream target = new TestOutputStream();
+        byte[] data = randomBytes(CHUNK_SIZE + 1);
+        CryptionOutputStream out = cryption.createOutputStream(target, key);
+        out.write(data);
+        out.close();
+        out.abort();
+        assertArrayEquals(data, cryption.decrypt(key, target.content.toByteArray()));
     }
 
 

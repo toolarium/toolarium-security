@@ -25,7 +25,7 @@ import org.slf4j.LoggerFactory;
  */
 public class SecurityManagerProviderImpl implements ISecurityManagerProvider {
     private static final Logger LOG = LoggerFactory.getLogger(SecurityManagerProviderImpl.class);
-    /** system property to change the trust manager algorithm, default PKIX; SunX509 restores the behaviour of version 1.1.8 and older */
+    /** system property to change the trust manager algorithm, default PKIX, e.g. SunX509 */
     private static final String TRUST_MANAGER_ALGORITHM_PROPERTY = "toolarium.security.trustManagerAlgorithm";
     private final transient KeyStore trustManagerStore;
     private final transient KeyStore keyManagerStore;

@@ -69,8 +69,10 @@ public interface ICertificateGenerator {
     
     /**
      * Creates a self-signed end-entity certificate (e.g. a server certificate). It is not a CA and can not be used to
-     * sign other certificates, see {@link #createCACertificate(String, int)}. The key is a RSA key with 2048 bits, the
-     * certificate is valid for 1 year from today; use {@link #createCreateCertificate(String, String, int)} for another validity.
+     * sign other certificates, see {@link #createCACertificate(String, int)}; only a generator of
+     * {@link CertificateUtilFactory#getGenerator(boolean) getGenerator(true)} creates self-signed certificates which can
+     * sign others. The key is a RSA key with 2048 bits, the certificate is valid for 1 year from today; use
+     * {@link #createCreateCertificate(String, String, int)} for another validity.
      *
      * @param dn the common name only, e.g. MyCertificate (not CN=MyCertificate)
      * @return a new created certificate

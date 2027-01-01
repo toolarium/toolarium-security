@@ -193,7 +193,7 @@ public class CertificateVerifier implements ICertificateVerifier {
      * property <code>jdk.certpath.disabledAlgorithms</code>); the exception contains all weak certificates.
      * Policy constraints are not enforced as long as the revocation checking is disabled.
      *
-     * @param strictChainValidation false to verify the signatures only (behaviour of version 1.1.8 and older); if revocation
+     * @param strictChainValidation false to verify the signatures only; if revocation
      *        checking is enabled, it still validates the chain with the PKIX rules
      */
     public void setStrictChainValidation(boolean strictChainValidation) {

@@ -72,9 +72,9 @@ public final class CertificateUtilFactory {
     /**
      * Get a new generator which is not shared with other callers.
      *
-     * @param allowNonCaParent true to allow a parent certificate which is no CA certificate (behaviour of version 1.1.8
-     *     and older); the created chain is then rejected by a strict chain validation. The shared generator of
-     *     {@link #getGenerator()} does not allow it.
+     * @param allowNonCaParent true to create self-signed certificates which are also a CA
+     *     and can sign other certificates, and to allow a parent certificate which is no CA certificate (such a chain is
+     *     rejected by a strict chain validation). The shared generator of {@link #getGenerator()} does not allow it.
      * @return the new generator
      */
     public ICertificateGenerator getGenerator(boolean allowNonCaParent) {

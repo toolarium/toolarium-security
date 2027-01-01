@@ -43,7 +43,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class PKIConfigurationUtil {
     private static final Logger LOG = LoggerFactory.getLogger(PKIConfigurationUtil.class);
-    /** system property to change the trust manager algorithm, default PKIX; SunX509 restores the behaviour of version 1.1.8 and older */
+    /** system property to change the trust manager algorithm, default PKIX, e.g. SunX509 */
     private static final String TRUST_MANAGER_ALGORITHM_PROPERTY = "toolarium.security.trustManagerAlgorithm";
     private static final String START_CERTIFICATE = "-----BEGIN";
     private static final String END_CERTIFICATE_KEY = "CERTIFICATE-----";

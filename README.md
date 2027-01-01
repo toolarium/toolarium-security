@@ -99,7 +99,8 @@ CertificateStore server = generator.createCreateCertificate(
     "server.example.com", "server.example.com", new Date(), 365);
 ```
 A CA certificate has no host name and can not be used as server certificate.
-The parent of a new certificate must be a CA certificate; `CertificateUtilFactory.getInstance().getGenerator(true)` also accepts a parent which is no CA (behaviour of version 1.1.8 and older).
+The parent of a new certificate must be a CA certificate, so a self-signed certificate of `createCreateCertificate` can not sign other certificates.
+To sign with it, create it with `CertificateUtilFactory.getInstance().getGenerator(true)`: self-signed certificates are then also a CA, and a parent which is no CA is accepted (strict chain validation rejects such a chain).
 Without a host name (`alternativeDn` null) the certificate gets the dn and `localhost` as subject alternative names, otherwise only the given host name.
 The host name can also be an IPv4 or IPv6 address (e.g. `192.168.1.10`); it is then written as IP address subject alternative name.
 
@@ -138,7 +139,7 @@ String pemPriv  = KeyConverterFactory.getInstance().getConverter("EC").formatPri
 ```
 Keys are written with the standard PEM headers `-----BEGIN PRIVATE KEY-----` and `-----BEGIN PUBLIC KEY-----`.
 Reading accepts the standard headers, the old type specific headers (e.g. `-----BEGIN RSA PRIVATE KEY-----`), RSA keys in PKCS#1 format and EC private keys in SEC1 format (OpenSSL).
-Version 1.1.8 and older can only read the old headers; see [System properties](#system-properties).
+To write the old type specific headers, see [System properties](#system-properties).
 
 #### Create a self-signed certificate and use it for a service and client
 ```java
@@ -480,8 +481,8 @@ Builders, `KeyStoreConfiguration`, `CryptionInputStream` and `CryptionOutputStre
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `toolarium.security.legacyPemHeaders` | `false` | `true` writes the PEM headers of version 1.1.8 and older (e.g. `-----BEGIN RSA PRIVATE KEY-----`) instead of the standard headers. |
-| `toolarium.security.trustManagerAlgorithm` | JVM default (`PKIX`) | Algorithm of the trust managers, e.g. `SunX509` for the behaviour of version 1.1.8 and older. |
+| `toolarium.security.legacyPemHeaders` | `false` | `true` writes the old type specific PEM headers (e.g. `-----BEGIN RSA PRIVATE KEY-----`) instead of the standard headers. |
+| `toolarium.security.trustManagerAlgorithm` | JVM default (`PKIX`) | Algorithm of the trust managers, e.g. `SunX509`. |
 
 
 ## Test the security environment

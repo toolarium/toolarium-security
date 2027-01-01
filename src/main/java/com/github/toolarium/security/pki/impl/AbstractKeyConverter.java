@@ -44,7 +44,7 @@ public abstract class AbstractKeyConverter implements IKeyConverter {
 
     /**
      * System property to write the key type specific PEM headers (e.g. <code>-----BEGIN RSA PRIVATE KEY-----</code>)
-     * as version 1.1.8 and older did: <code>-Dtoolarium.security.legacyPemHeaders=true</code>. By default the standard
+     * instead of the standard headers: <code>-Dtoolarium.security.legacyPemHeaders=true</code>. By default the standard
      * headers (<code>-----BEGIN PRIVATE KEY-----</code>, <code>-----BEGIN PUBLIC KEY-----</code>) are written, which
      * match the content (PKCS#8 / X.509). Both header variants are always accepted when reading.
      */

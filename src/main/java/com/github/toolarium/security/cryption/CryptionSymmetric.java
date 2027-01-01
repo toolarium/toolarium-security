@@ -210,7 +210,7 @@ public final class CryptionSymmetric {
         /**
          * Set the number of PBKDF2 iterations to derive a key from a passphrase (default {@link #DEFAULT_ITERATIONS}, or the
          * configured {@link #maxIterations(int)} if it is lower). A warning is logged for less than 100 000 iterations.
-         * Version 1.2.0 can only decrypt data with up to 200 000 iterations by default.
+         * The reader must accept this number of iterations, see {@link #maxIterations(int)}.
          *
          * @param iterations the number of iterations, between 1 and {@link #MAX_ITERATIONS}
          * @return the builder

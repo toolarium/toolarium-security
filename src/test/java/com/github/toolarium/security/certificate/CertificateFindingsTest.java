@@ -246,7 +246,7 @@ public class CertificateFindingsTest {
         CertificateStore leaf = generator.createCreateCertificate(leafKeyPair, ca, LEAF_DN, HOST, new Date(), VALIDITY_DAYS);
         assertEquals(2, leaf.getCertificates().length);
 
-        // a generator which allows a parent which is no CA (behaviour of version 1.1.8 and older)
+        // a generator which allows a parent which is no CA
         ICertificateGenerator allowNonCaParentGenerator = CertificateUtilFactory.getInstance().getGenerator(true);
         CertificateStore leafOfEndEntity = allowNonCaParentGenerator.createCreateCertificate(leafKeyPair, endEntityParent, LEAF_DN, HOST, new Date(), VALIDITY_DAYS);
         assertEquals(2, leafOfEndEntity.getCertificates().length);
@@ -254,6 +254,40 @@ public class CertificateFindingsTest {
                      () -> allowNonCaParentGenerator.createCreateCertificate(leafKeyPair, caWithoutKey, LEAF_DN, HOST, new Date(), VALIDITY_DAYS));
         assertThrows(GeneralSecurityException.class,
                      () -> CertificateUtilFactory.getInstance().getGenerator(false).createCreateCertificate(leafKeyPair, endEntityParent, LEAF_DN, HOST, new Date(), VALIDITY_DAYS));
+    }
+
+
+    /**
+     * A generator which allows a parent which is no CA creates self-signed certificates which can sign other certificates:
+     * the chain passes the strict validation and the self-signed certificate is still usable as server certificate.
+     *
+     * @throws Exception in case of error
+     */
+    @Test
+    public void testSelfSignedCertificateCanSignWithLegacyGenerator() throws Exception {
+        ICertificateGenerator legacyGenerator = CertificateUtilFactory.getInstance().getGenerator(true);
+        CertificateStore selfSigned = legacyGenerator.createCreateCertificate(HOST);
+        X509Certificate selfSignedCertificate = selfSigned.getCertificates()[0];
+        assertTrue(selfSignedCertificate.getBasicConstraints() >= 0);
+        assertTrue(selfSignedCertificate.getKeyUsage()[0]);
+        assertTrue(selfSignedCertificate.getKeyUsage()[5]);
+        assertTrue(selfSignedCertificate.getExtendedKeyUsage().contains("1.3.6.1.5.5.7.3.1"));
+        assertEquals(HOST, selfSignedCertificate.getSubjectAlternativeNames().iterator().next().get(1));
+
+        // the issued certificate is no CA, and the chain is valid with the default (strict) validation
+        CertificateStore leaf = legacyGenerator.createCreateCertificate(leafKeyPair, selfSigned, LEAF_DN, HOST, new Date(), VALIDITY_DAYS);
+        assertEquals(-1, leaf.getCertificates()[0].getBasicConstraints());
+        assertFalse(leaf.getCertificates()[0].getKeyUsage()[5]);
+        CertificateVerifier verifier = new CertificateVerifier();
+        assertTrue(verifier.isStrictChainValidation());
+        assertDoesNotThrow(() -> verifier.verifyCertificateChain(null, leaf.getCertificates()));
+
+        // such a certificate is a CA: the default generator accepts it as parent too
+        CertificateStore defaultLeaf = CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(leafKeyPair, selfSigned, LEAF_DN, HOST, new Date(), VALIDITY_DAYS);
+        assertDoesNotThrow(() -> verifier.verifyCertificateChain(null, defaultLeaf.getCertificates()));
+
+        // the default generator still creates self-signed certificates which are no CA
+        assertEquals(-1, CertificateUtilFactory.getInstance().getGenerator().createCreateCertificate(HOST).getCertificates()[0].getBasicConstraints());
     }
 
 

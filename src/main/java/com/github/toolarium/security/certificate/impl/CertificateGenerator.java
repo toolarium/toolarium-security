@@ -74,8 +74,9 @@ public class CertificateGenerator implements ICertificateGenerator {
     /**
      * Constructor for CertificateGenerator
      *
-     * @param allowNonCaParent true to allow a parent certificate which is no CA certificate (behaviour of version 1.1.8
-     *     and older); the created chain is then rejected by a strict chain validation
+     * @param allowNonCaParent true to create self-signed certificates which are also a CA
+     *     and can sign other certificates, and to allow a parent certificate which is no CA certificate (such a chain is
+     *     rejected by a strict chain validation)
      */
     public CertificateGenerator(boolean allowNonCaParent) {
         this.allowNonCaParent = allowNonCaParent;
@@ -163,7 +164,8 @@ public class CertificateGenerator implements ICertificateGenerator {
      * @param startDate the start date
      * @param inputValidityDays number of days (min 1 day)
      * @param isCa true to create a CA certificate (basic constraints CA, key usage keyCertSign and cRLSign); false
-     *        to create an end-entity certificate (subject alternative names, server and client authentication)
+     *        to create an end-entity certificate (subject alternative names, server and client authentication), which is
+     *        also a CA if it is self-signed and the generator allows a parent which is no CA
      * @return a new created certificate
      * @throws GeneralSecurityException In case of a creation error
      */
@@ -250,9 +252,11 @@ public class CertificateGenerator implements ICertificateGenerator {
             }
             builder.addExtension(Extension.subjectKeyIdentifier, false, extUtils.createSubjectKeyIdentifier(keyPair.getPublic()));
             builder.addExtension(Extension.authorityKeyIdentifier, false, authorityKeyIdentifier);
-            builder.addExtension(Extension.basicConstraints, isCa, new BasicConstraints(isCa));
+            // if enabled, a self-signed end-entity certificate can also sign other certificates
+            boolean canSignCertificates = isCa || (allowNonCaParent && isSelfSigned);
+            builder.addExtension(Extension.basicConstraints, canSignCertificates, new BasicConstraints(canSignCertificates));
             KeyUsage usage;
-            if (isCa) {
+            if (canSignCertificates) {
                 usage = new KeyUsage(KeyUsage.keyCertSign | KeyUsage.digitalSignature | KeyUsage.cRLSign);
             } else {
                 usage = new KeyUsage(KeyUsage.digitalSignature | KeyUsage.keyEncipherment | KeyUsage.keyAgreement);
